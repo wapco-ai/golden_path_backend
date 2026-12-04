@@ -142,9 +142,16 @@ DECLARE
   old_walk text;
   new_walk text;
   header_end integer;
+  original regprocedure;
+  overload regprocedure;
+  helper constant regprocedure := 'public.fn_route_nearby_paths(boolean,bigint,bigint,integer)'::regprocedure;
+  permission record;
+  grantee_sql text;
 BEGIN
+  EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC',helper);
   FOREACH name IN ARRAY ARRAY['fn_route_nearby_edges','fn_route_nearby_origin_edges'] LOOP
-    definition := pg_get_functiondef(format('public.%I(timestamptz,gender_enum,text,smallint,smallint,geometry,geometry)',name)::regprocedure);
+    original := format('public.%I(timestamptz,gender_enum,text,smallint,smallint,geometry,geometry)',name)::regprocedure;
+    definition := pg_get_functiondef(original);
     header_end := strpos(definition, E')\n RETURNS TABLE');
     IF name='fn_route_nearby_edges' THEN
       old_walk := $match$pgr_dijkstra(
@@ -164,6 +171,20 @@ BEGIN
     definition := replace(definition,old_walk,new_walk);
     definition := replace(definition,'SELECT 1,r.path_seq::integer,r.node,','SELECT r.path_id,r.path_seq::integer,r.node,');
     EXECUTE replace(definition,'ORDER BY r.path_seq;', 'ORDER BY r.path_id,r.path_seq;');
+
+    -- In production the application can have explicit function grants.
+    overload := format('public.%I(timestamptz,gender_enum,text,smallint,smallint,geometry,geometry,integer)',name)::regprocedure;
+    EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC',overload);
+    FOR permission IN
+      SELECT a.grantee,a.is_grantable FROM pg_proc p
+      CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a
+      WHERE p.oid=original AND a.privilege_type='EXECUTE'
+    LOOP
+      grantee_sql := CASE WHEN permission.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(permission.grantee)) END;
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s',overload,grantee_sql,
+        CASE WHEN permission.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s',helper,grantee_sql);
+    END LOOP;
   END LOOP;
 END $migration$;
 COMMIT;

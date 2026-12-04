@@ -328,10 +328,16 @@ class RouteAlternativeDiversityTest extends TestCase
             '2026_11_09_090000_add_nearby_route_destination',
             '2026_11_09_110000_add_nearby_route_origin',
             '2026_11_18_120000_route_from_snapped_origin',
-            '2026_12_04_120000_nearby_route_alternatives',
         ] as $migration) {
             (require database_path("migrations/{$migration}.php"))->up();
         }
+        $migration = require database_path('migrations/2026_12_04_120000_nearby_route_alternatives.php');
+        $signature = 'fn_route_nearby_origin_edges(timestamptz,gender_enum,text,smallint,smallint,geometry,geometry,integer)';
+        $migration->up();
+        $migration->down();
+        $this->assertNull(DB::scalar('SELECT to_regprocedure(?)::text',[$signature]));
+        $migration->up();
+
         $this->buildCorridors();
         $startArea = DB::table('doors')->where('id', $this->corridorDoors['middle'][0])->value('from_area');
         foreach ([48,68] as $y) {
