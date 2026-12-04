@@ -10,7 +10,7 @@ Run only the new migration:
 
 The SQL under db/changes is an alternative for SQL-managed deployments. Historical migrations and db/baseline are unchanged. Changing the default does NOT rewrite existing points: old 10 m radii remain 10 until explicitly edited and saved in the admin form. No automatic bulk update or graph rebuild is performed.
 
-The selector continues using min(max_distance, coverage_radius_m); only its null-radius fallback becomes 100 m. Floor, heading, FOV, POI fallback policy and route geometry rules do not change. A larger radius does not override angular rejection or imply visibility through walls.
+Stored radii apply to legacy `source=auto` lookup. Traveler guidance and admin route coverage use the floor and mapped area for eligibility. Distance ranks eligible points, and both point and photo must pass their directional checks.
 
 Verification: mocked controller tests cover omitted/default and explicit create values, range validation, radius updates without image/geometry replacement, omitted-update preservation, selection SQL and reversible default-only migration. No database server is used by these tests. Verify persistence/reload and spatial behavior on the user's local PostGIS dataset after deployment.
 
