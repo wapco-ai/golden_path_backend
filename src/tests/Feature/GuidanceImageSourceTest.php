@@ -103,8 +103,8 @@ class GuidanceImageSourceTest extends TestCase
         $northPoint = $this->point(13, self::LAT + 0.001, self::LNG, 100);
         $this->points([$northPoint]);
         $this->images([
-            $this->image(15, 13, 'east', 90),
-            $this->image(16, 13, 'south', 180, 2, 20),
+            $this->image(15, 13, 'north_west', 335, 1, 4),
+            $this->image(16, 13, 'north', 0, 2, 60),
         ]);
         DB::shouldReceive('selectOne')->never();
         $this->storageUrl('/storage/16.jpg');
@@ -112,11 +112,13 @@ class GuidanceImageSourceTest extends TestCase
         $this->getJson($this->url())->assertOk()
             ->assertJsonPath('source', 'guidance_points')
             ->assertJsonPath('guidance_point_id', 13)
-            ->assertJsonPath('selected_orientation', 'south')
+            ->assertJsonPath('selected_orientation', 'north')
             ->assertJsonPath('image.id', 16)
-            ->assertJsonPath('image.azimuth_deg', 180)
+            ->assertJsonPath('image.azimuth_deg', 0)
+            ->assertJsonPath('local_view_bearing_deg', 330)
+            ->assertJsonPath('image_angle_diff_deg', 30)
             ->assertJsonPath('local_north_offset_deg', 30)
-            ->assertJsonPath('imageMatched', false)
+            ->assertJsonPath('imageMatched', true)
             ->assertJsonPath('poi_id', null);
     }
 
@@ -126,7 +128,7 @@ class GuidanceImageSourceTest extends TestCase
         $far = $this->point(14, self::LAT + 0.0010, self::LNG, 100);
         $this->points([$near, $far]);
         $this->images([
-            $this->image(21, 14, 'south', 180),
+            $this->image(21, 14, 'north', 0),
         ]);
         DB::shouldReceive('selectOne')->never();
         $this->storageUrl('/storage/21.jpg');
@@ -142,7 +144,7 @@ class GuidanceImageSourceTest extends TestCase
         $north = $this->point(14, self::LAT + 0.0010, self::LNG, 100);
         $this->points([$east, $north]);
         $this->images([
-            $this->image(31, 14, 'south', 180),
+            $this->image(31, 14, 'north', 0),
         ]);
         DB::shouldReceive('selectOne')->never();
         $this->storageUrl('/storage/31.jpg');
@@ -152,19 +154,35 @@ class GuidanceImageSourceTest extends TestCase
             ->assertJsonPath('image.id', 31);
     }
 
-    public function test_image_fov_does_not_remove_best_available_image(): void
+    public function test_single_south_photo_is_hidden_on_northbound_approach(): void
     {
-        $northPoint = $this->point(13, self::LAT + 0.001, self::LNG, 100);
-        $this->points([$northPoint]);
-        $this->images([
-            $this->image(41, 13, 'south', 180, 1, 10),
-        ]);
+        $this->points([$this->point(13, self::LAT + 0.0003, self::LNG, 30)]);
+        $this->images([$this->image(41, 13, 'south', 180)]);
         DB::shouldReceive('selectOne')->never();
-        $this->storageUrl('/storage/41.jpg');
+        $this->getJson($this->url(['heading' => 0]))->assertOk()
+            ->assertJsonPath('status', 'NO_MATCH')->assertJsonPath('image', null);
+    }
 
-        $this->getJson($this->url())->assertOk()
-            ->assertJsonPath('image.id', 41)
-            ->assertJsonPath('imageMatched', false);
+    public function test_single_south_photo_is_shown_on_return_approach(): void
+    {
+        $this->points([$this->point(13, self::LAT - 0.0003, self::LNG, 30)]);
+        $image = $this->image(41, 13, 'south', 180);
+        $image->image_azimuth_deg = null;
+        $this->images([$image]);
+        $this->storageUrl('/storage/41.jpg');
+        $this->getJson($this->url(['heading' => 180]))->assertOk()
+            ->assertJsonPath('image.id', 41)->assertJsonPath('imageMatched', true);
+    }
+
+    public function test_direction_mismatch_at_nearest_point_tries_next_visible_point(): void
+    {
+        $this->points([
+            $this->point(13, self::LAT, self::LNG, 0),
+            $this->point(14, self::LAT + 0.0003, self::LNG, 30),
+        ]);
+        $this->images([$this->image(41, 13, 'south', 180), $this->image(42, 14, 'north', 0)]);
+        $this->storageUrl('/storage/42.jpg');
+        $this->getJson($this->url())->assertOk()->assertJsonPath('image.id', 42);
     }
 
     public function test_point_with_only_unusable_image_metadata_switches_to_next_point(): void
@@ -172,9 +190,10 @@ class GuidanceImageSourceTest extends TestCase
         $near = $this->point(13, self::LAT + 0.0003, self::LNG, 30);
         $far = $this->point(14, self::LAT + 0.0010, self::LNG, 100);
         $this->points([$near, $far]);
+        $near->point_azimuth_deg = 330;
         $bad = $this->image(51, 13, 'unknown', 0);
         $bad->image_azimuth_deg = null;
-        $good = $this->image(52, 14, 'south', 180);
+        $good = $this->image(52, 14, 'north', 0);
         $this->images([$bad, $good]);
         DB::shouldReceive('selectOne')->never();
         $this->storageUrl('/storage/52.jpg');
