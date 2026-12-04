@@ -95,45 +95,26 @@ class MultiFloorRoutingService
             }
             $rows = $privateOrigin ? [] : $this->selectEdges("fn_route_multifloor_edges($exactArguments)", $exactBindings);
             if (!$rows && $allowNearbyDestination) {
-                $nearbyRows = $privateOrigin ? [] : $this->selectEdges("fn_route_nearby_edges($endpointArguments)", $bindings);
+                $nearbyArguments = $endpointArguments;
+                $nearbyBindings = $bindings;
+                if ($alternatives > 0) {
+                    $nearbyArguments .= ', ?::int';
+                    $nearbyBindings[] = $alternatives + 1;
+                }
+                $nearbyRows = $privateOrigin ? [] : $this->selectEdges("fn_route_nearby_edges($nearbyArguments)", $nearbyBindings);
                 $nearbyOrigin = !$nearbyRows;
                 if ($nearbyOrigin) {
-                    $nearbyRows = $this->selectEdges("fn_route_nearby_origin_edges($endpointArguments)", $bindings);
+                    $nearbyRows = $this->selectEdges("fn_route_nearby_origin_edges($nearbyArguments)", $nearbyBindings);
                 }
                 if ($nearbyRows) {
-                    $route = $this->assemble($nearbyRows, $mode, $lang);
-                    $labels = new RouteEndpointLabelService();
-                    if ($nearbyOrigin) {
-                        $firstEdge = $nearbyRows[0];
-                        [$lon, $lat] = json_decode($firstEdge->from_point, true)['coordinates'];
-                        $route['geo']['properties']['nearbyOrigin'] = [
-                            'coordinates' => [$lat, $lon],
-                            'floor' => (int) $firstEdge->from_floor,
-                            'label' => $labels->find($lat, $lon, $firstEdge->from_floor, $lang, $firstEdge->edge_id),
-                        ];
-                        if ($route['steps'][0]['type'] === 'stepStart') {
-                            $route['steps'][0]['instruction'] = match ($lang) {
-                                'en' => 'Start at the marked point near your selected origin.',
-                                'ar' => 'ابدأ من النقطة المحددة قرب نقطة انطلاقك.',
-                                'ur' => 'اپنے منتخب مقام کے قریب نشان زدہ نقطے سے شروع کریں۔',
-                                default => 'مسیر را از نقطهٔ مشخص‌شده در نزدیکی مبدأ شروع کنید.',
-                            };
-                        }
+                    $nearbyDestination = !$nearbyOrigin || $nearbyRows[0]->nearby_destination;
+                    $routes = [];
+                    foreach (collect($nearbyRows)->groupBy('path_id') as $path) {
+                        $routes[] = $this->nearbyRoute($path->all(), $mode, $lang, $nearbyOrigin, $nearbyDestination, $destinationName);
                     }
-                    if (!$nearbyOrigin || $nearbyRows[0]->nearby_destination) {
-                        $lastStep = array_key_last($route['steps']);
-                        $step = $route['steps'][$lastStep];
-                        $lastEdge = $nearbyRows[array_key_last($nearbyRows)];
-                        $route['steps'][$lastStep]['instruction'] = $this->nearbyArrivalInstruction($lang, $destinationName);
-                        $route['geo']['properties']['nearbyDestination'] = [
-                            'coordinates' => [$step['coord']['lat'], $step['coord']['lon']],
-                            'floor' => $step['floor'],
-                            'label' => $labels->find($step['coord']['lat'], $step['coord']['lon'], $step['floor'], $lang, $lastEdge->edge_id),
-                        ];
-                    }
-                    $route['alternatives'] = [];
-
-                    return $route;
+                    $main = array_shift($routes);
+                    $main['alternatives'] = $routes;
+                    return $main;
                 }
             }
             if (!$rows) return ['status' => 'NO_PATH', 'message' => 'هیچ مسیر قابل دسترسی بین طبقات انتخاب‌شده یافت نشد.', 'steps' => [], 'alternatives' => []];
@@ -143,6 +124,41 @@ class MultiFloorRoutingService
             $main['alternatives'] = $routes;
             return $main;
         });
+    }
+
+    private function nearbyRoute(array $edges, string $mode, string $lang, bool $nearbyOrigin, bool $nearbyDestination, ?string $destinationName): array
+    {
+        $route = $this->assemble($edges, $mode, $lang);
+        $labels = new RouteEndpointLabelService();
+        if ($nearbyOrigin) {
+            $firstEdge = $edges[0];
+            [$lon, $lat] = json_decode($firstEdge->from_point, true)['coordinates'];
+            $route['geo']['properties']['nearbyOrigin'] = [
+                'coordinates' => [$lat, $lon],
+                'floor' => (int) $firstEdge->from_floor,
+                'label' => $labels->find($lat, $lon, $firstEdge->from_floor, $lang, $firstEdge->edge_id),
+            ];
+            if ($route['steps'][0]['type'] === 'stepStart') {
+                $route['steps'][0]['instruction'] = match ($lang) {
+                    'en' => 'Start at the marked point near your selected origin.',
+                    'ar' => 'ابدأ من النقطة المحددة قرب نقطة انطلاقك.',
+                    'ur' => 'اپنے منتخب مقام کے قریب نشان زدہ نقطے سے شروع کریں۔',
+                    default => 'مسیر را از نقطهٔ مشخص‌شده در نزدیکی مبدأ شروع کنید.',
+                };
+            }
+        }
+        if ($nearbyDestination) {
+            $lastStep = array_key_last($route['steps']);
+            $step = $route['steps'][$lastStep];
+            $lastEdge = $edges[array_key_last($edges)];
+            $route['steps'][$lastStep]['instruction'] = $this->nearbyArrivalInstruction($lang, $destinationName);
+            $route['geo']['properties']['nearbyDestination'] = [
+                'coordinates' => [$step['coord']['lat'], $step['coord']['lon']],
+                'floor' => $step['floor'],
+                'label' => $labels->find($step['coord']['lat'], $step['coord']['lon'], $step['floor'], $lang, $lastEdge->edge_id),
+            ];
+        }
+        return $route;
     }
 
     private function selectEdges(string $functionCall, array $bindings): array
