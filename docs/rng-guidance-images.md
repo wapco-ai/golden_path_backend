@@ -29,21 +29,15 @@ The shrine local-north offset is NOT used in this stage.
 
 ### 2. Select the image for that point
 
-After a point has passed floor/distance/FOV selection, the backend calculates the bearing
-from the selected point back to the user. This represents the side from which the user is
-approaching/viewing the point.
+Compare the direction of travel with each photo's camera azimuth in shrine-local north:
 
-Only now is `GUIDANCE_LOCAL_NORTH_OFFSET_DEG` applied:
+`local_view_bearing = normalize(heading - local_north_offset)`
 
-`local_view_bearing = normalize(point_to_user_bearing - local_north_offset)`
-
-The image whose `azimuth_deg` (or orientation fallback) has the smallest circular angular
-difference from `local_view_bearing` is returned.
-
-The request `fov` is not reused for image selection. `guidance_point_images.fov_deg` is kept
-as image metadata and produces the response flag `imageMatched`; it does not suppress the
-best available image. This ensures a point with at least one usable directional image can
-still return its closest available view from any approach angle.
+Use the photo's numeric azimuth or its compass orientation. Skip photos with no known
+direction. A photo qualifies only when its circular angular difference is at most
+half its own `fov_deg` (default 60 degrees). Choose the closest eligible angle, using
+image sort order for ties. If no photo qualifies at the current point, try the next
+visible point. The guidance-only endpoint returns `NO_MATCH` when none qualify.
 
 Guidance image orientations/azimuths are authored against the shrine-wide local north.
 The default offset remains `30` degrees clockwise. Stored image azimuths and the route

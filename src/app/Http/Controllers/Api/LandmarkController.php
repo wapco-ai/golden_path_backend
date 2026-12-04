@@ -286,7 +286,6 @@ class LandmarkController extends Controller
                 'gp.area_id',
                 'gp.title',
                 'gp.description',
-                'gp.azimuth_deg as point_azimuth_deg',
                 'gp.coverage_radius_m',
                 'gp.sort_order as point_sort_order',
             ])
@@ -381,9 +380,8 @@ class LandmarkController extends Controller
             'north_west' => 315.0,
         ];
 
-        // Stage 2: after a point has passed floor/distance/FOV selection, choose the
-        // image from the side where the user actually is relative to that point.
-        // Only this stage uses the shrine-wide local-north offset.
+        // Image azimuths describe the camera's facing direction in shrine-local north.
+        $localViewBearing = $this->normalizeAzimuth($normalizedHeading - $localNorthOffset);
         foreach ($visiblePoints as $point) {
             $images = $imagesByPoint->get((int) $point->guidance_point_id, collect());
             if ($images->isEmpty()) {
@@ -400,7 +398,6 @@ class LandmarkController extends Controller
                 $bearingPointToUser = $this->normalizeAzimuth($normalizedHeading + 180.0);
             }
 
-            $localViewBearing = $this->normalizeAzimuth($bearingPointToUser - $localNorthOffset);
             $bestImage = null;
             $bestImageDiff = null;
 
@@ -410,16 +407,16 @@ class LandmarkController extends Controller
                     ? (float) $image->image_azimuth_deg
                     : ($orientationAzimuths[$orientation] ?? null);
 
-                if ($imageAzimuth === null && $point->point_azimuth_deg !== null) {
-                    $imageAzimuth = (float) $point->point_azimuth_deg;
-                }
-
                 if ($imageAzimuth === null) {
                     continue;
                 }
 
                 $imageAzimuth = $this->normalizeAzimuth($imageAzimuth);
                 $imageDiff = $this->circularAngleDiff($imageAzimuth, $localViewBearing);
+                $fov = (float) ($image->fov_deg ?? 60.0);
+                if ($imageDiff > $fov / 2.0) {
+                    continue;
+                }
 
                 if (
                     $bestImage === null
@@ -437,7 +434,6 @@ class LandmarkController extends Controller
             }
 
             $imageFov = $bestImage->fov_deg !== null ? (float) $bestImage->fov_deg : 60.0;
-            $imageMatched = $bestImageDiff <= ($imageFov / 2.0);
             $imageUrl = $bestImage->image_key
                 ? Storage::disk('public')->url($bestImage->image_key)
                 : PublicMediaUrl::from($bestImage->image_url);
@@ -464,7 +460,7 @@ class LandmarkController extends Controller
                 // the image-vs-local-view difference, not point FOV eligibility.
                 'angle_diff_deg' => (float) $bestImageDiff,
                 'image_angle_diff_deg' => (float) $bestImageDiff,
-                'imageMatched' => $imageMatched,
+                'imageMatched' => true,
                 'location' => [
                     'lat' => $pointLat,
                     'lng' => $pointLng,
