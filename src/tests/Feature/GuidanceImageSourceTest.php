@@ -22,6 +22,11 @@ class GuidanceImageSourceTest extends TestCase
 
     private function points(array $rows): void
     {
+        DB::shouldReceive('select')->once()->andReturn($rows);
+    }
+
+    private function legacyPoints(array $rows): void
+    {
         $query = Mockery::mock(Builder::class);
         foreach (['where', 'whereNull', 'whereNotNull', 'whereRaw', 'select', 'selectRaw', 'orderBy', 'limit'] as $method) {
             $query->shouldReceive($method)->andReturnSelf();
@@ -229,7 +234,7 @@ class GuidanceImageSourceTest extends TestCase
 
     public function test_auto_preserves_legacy_poi_fallback(): void
     {
-        $this->points([]);
+        $this->legacyPoints([]);
         DB::shouldReceive('table')->with('guidance_point_images as gpi')->never();
         DB::shouldReceive('selectOne')->once()->andReturn((object) [
             'data' => json_encode(['status' => 'OK', 'poi_id' => 22, 'image' => ['url' => '/poi.jpg']]),

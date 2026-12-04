@@ -16,7 +16,9 @@ Guidance point selection and guidance image selection are intentionally separate
 
 The backend first considers active points on the requested floor. A point must satisfy:
 
-- distance <= `min(max_distance, coverage_radius_m)`
+- the point belongs to the same mapped space as the observer. Configured public area groups share their member polygons. Stored point area IDs must agree with the polygon. Points without an area ID are located spatially. Overlaps prefer polygon interiors, then smaller polygons, then area ID
+- clients may supply WGS84 `scope_geo[lat]` and `scope_geo[lng]` from confirmed route progress for area membership. Otherwise the observer position is used. Distance and bearing always use `geo`
+- all eligible points are considered regardless of saved radius, request distance or candidate count
 - the bearing from the user to the point must be inside the request FOV around `heading`
 
 Candidate points are ranked by distance, then angular distance from the center of the
@@ -54,7 +56,7 @@ Composer dependency update or historical baseline change is required.
 
 `cd src && vendor/bin/phpunit tests/Feature --filter='Guidance(ImageSource|Coverage)Test'`
 
-Database calls are mocked; no database is created, migrated or contacted.
+These contract tests mock database calls. The integration suite exercises candidate selection against PostGIS using temporary tables.
 Spatial behavior still requires local acceptance testing with the real PostGIS dataset.
 
 ## Geometry policy

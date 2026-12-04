@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Services\PublicMediaUrl;
 use App\Http\Controllers\Controller;
 use App\Services\AreaEndpointService;
+use App\Services\GuidanceAreaPoints;
 use App\Services\CulturalMapGroup;
 use App\Services\LandmarkCardImages;
 use Illuminate\Http\Request;
@@ -160,6 +161,9 @@ class LandmarkController extends Controller
             'heading'         => 'required|numeric',
             'floor'           => 'required_if:source,guidance_points|nullable|integer|min:-32768|max:32767',
             'source'          => 'sometimes|string|in:auto,guidance_points',
+            'scope_geo'       => 'sometimes|array:lat,lng|required_array_keys:lat,lng',
+            'scope_geo.lat'   => 'required_with:scope_geo|numeric|between:-90,90',
+            'scope_geo.lng'   => 'required_with:scope_geo|numeric|between:-180,180',
             'fov'             => 'nullable|numeric|min:1|max:180',
             'max_distance'    => 'nullable|numeric|min:1|max:1000',
         ]);
@@ -183,7 +187,8 @@ class LandmarkController extends Controller
                 (float) $heading,
                 $floor,
                 (float) $fov,
-                (float) $maxDistance
+                (float) $maxDistance,
+                $imageSource === 'guidance_points' ? ($data['scope_geo'] ?? $data['geo']) : null
             );
 
             if ($guidancePayload !== null) {
@@ -194,7 +199,7 @@ class LandmarkController extends Controller
             }
 
             // RNG opts in explicitly. No POI fallback when no guidance point in the
-            // requested floor/distance/FOV has a usable directional image.
+            // requested area/floor/FOV has a usable directional image.
             if ($imageSource === 'guidance_points') {
                 return response()->json([
                     'status' => 'NO_MATCH',
@@ -257,21 +262,10 @@ class LandmarkController extends Controller
         }
     }
 
-    private function findGuidanceViewImage(
-        float $lat,
-        float $lng,
-        float $heading,
-        ?int $floor,
-        float $requestFov,
-        float $maxDistance
-    ): ?array {
-        $normalizedHeading = $this->normalizeAzimuth($heading);
-        $localNorthOffset = (float) config('guidance.local_north_offset_deg', 30.0);
+    private function legacyGuidancePoints(float $lng, float $lat, ?int $floor, float $maxDistance)
+    {
         $pointSql = 'ST_Transform(ST_SetSRID(ST_MakePoint(?, ?), 4326), 32640)';
 
-        // Stage 1: select guidance POINTS only. Request max_distance, per-point
-        // coverage radius, floor and request FOV decide which points are eligible.
-        // Image orientation and local-north correction deliberately do not participate.
         $query = DB::table('guidance_points as gp')
             ->where('gp.is_active', true)
             ->whereNull('gp.deleted_at')
@@ -300,11 +294,27 @@ class LandmarkController extends Controller
             $query->where('gp.floor', $floor);
         }
 
-        $points = $query
+        return $query
             ->orderBy('distance_m')
             ->orderBy('gp.sort_order')
             ->limit(100)
             ->get();
+    }
+
+    private function findGuidanceViewImage(
+        float $lat,
+        float $lng,
+        float $heading,
+        ?int $floor,
+        float $requestFov,
+        float $maxDistance,
+        ?array $scope
+    ): ?array {
+        $normalizedHeading = $this->normalizeAzimuth($heading);
+        $localNorthOffset = (float) config('guidance.local_north_offset_deg', 30.0);
+        $points = $scope === null
+            ? $this->legacyGuidancePoints($lng, $lat, $floor, $maxDistance)
+            : GuidanceAreaPoints::forObserver($lng, $lat, $floor, $scope);
 
         $visiblePoints = [];
         $halfRequestFov = $requestFov / 2.0;
@@ -344,7 +354,8 @@ class LandmarkController extends Controller
                 return $angleCompare;
             }
 
-            return ((int) $a->point_sort_order) <=> ((int) $b->point_sort_order);
+            return (((int) $a->point_sort_order) <=> ((int) $b->point_sort_order))
+                ?: (((int) $a->guidance_point_id) <=> ((int) $b->guidance_point_id));
         });
 
         // Load images for all visible candidates once. Iterating points in the ranked

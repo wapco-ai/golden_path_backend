@@ -1,0 +1,80 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Services\GuidanceAreaPoints;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+class GuidanceAreaSelectionTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        if (DB::connection()->getDriverName() !== 'pgsql') {
+            $this->markTestSkipped('Requires PostGIS');
+        }
+        DB::beginTransaction();
+        DB::statement('CREATE TEMP TABLE areas (id bigint PRIMARY KEY, floor smallint, area_type text, attrs jsonb, geom geometry) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE guidance_points (id bigint, floor smallint DEFAULT 0, area_id bigint, title text,
+            description text, coverage_radius_m numeric DEFAULT 10, sort_order integer DEFAULT 0,
+            is_active boolean DEFAULT true, deleted_at timestamp, geom geometry) ON COMMIT DROP');
+        DB::statement("INSERT INTO areas (id, floor, area_type, geom) VALUES
+            (1, 0, 'courtyard', ST_MakeEnvelope(730000,4000000,730500,4000100,32640)),
+            (2, 0, 'courtyard', ST_MakeEnvelope(730000,4000100,730500,4000200,32640)),
+            (3,-1, 'courtyard', ST_MakeEnvelope(730000,4000000,730500,4000100,32640)),
+            (4, 0, 'corridor', ST_MakeEnvelope(730170,4000010,730200,4000030,32640))");
+        DB::statement('INSERT INTO guidance_points (id, floor, area_id, geom)
+            SELECT id, floor, area_id, ST_SetSRID(ST_MakePoint(x,y),32640)
+            FROM (VALUES (501,0,NULL::bigint,730450,4000090), (502,0,2,730020,4000101),
+                (503,-1,3,730020,4000090), (504,0,2,730030,4000090),
+                (505,0,NULL,730180,4000020)) AS p(id,floor,area_id,x,y)');
+        DB::statement('INSERT INTO guidance_points (id,geom) SELECT n,ST_SetSRID(ST_MakePoint(730010,4000080),32640)
+            FROM generate_series(1,105) n');
+        config(['area_endpoints.groups' => []]);
+    }
+
+    protected function tearDown(): void
+    {
+        if (DB::transactionLevel() > 0) {
+            DB::rollBack();
+        }
+        parent::tearDown();
+    }
+
+    private function geo(int $x, int $y): array
+    {
+        $p = DB::selectOne('SELECT ST_X(g) AS lng, ST_Y(g) AS lat FROM
+            (SELECT ST_Transform(ST_SetSRID(ST_MakePoint(?,?),32640),4326) AS g) p', [$x,$y]);
+        return ['lng' => (float) $p->lng, 'lat' => (float) $p->lat];
+    }
+
+    public function test_area_membership_and_floor_replace_radius_and_point_limit(): void
+    {
+        $observer = $this->geo(730020, 4000090);
+        $rows = GuidanceAreaPoints::forObserver($observer['lng'], $observer['lat'], 0, $observer);
+        $ids = array_column($rows, 'guidance_point_id');
+        $this->assertCount(106, $ids);
+        $this->assertContains(501, $ids);
+        foreach ([502,503,504,505] as $excluded) {
+            $this->assertNotContains($excluded, $ids);
+        }
+        $this->assertGreaterThan(400, collect($rows)->firstWhere('guidance_point_id', 501)->distance_m);
+
+        $next = $this->geo(730020, 4000105);
+        $this->assertSame([502], array_column(GuidanceAreaPoints::forObserver($observer['lng'], $observer['lat'], 0, $next), 'guidance_point_id'));
+        $this->assertSame([], GuidanceAreaPoints::forObserver($observer['lng'], $observer['lat'], 0, $this->geo(729900, 4000090)));
+        $this->assertSame([503], array_column(GuidanceAreaPoints::forObserver($observer['lng'], $observer['lat'], -1, $observer), 'guidance_point_id'));
+    }
+
+    public function test_only_complete_configured_groups_share_members(): void
+    {
+        $observer = $this->geo(730020, 4000090);
+        $lookup = fn () => array_column(GuidanceAreaPoints::forObserver($observer['lng'], $observer['lat'], 0, $observer), 'guidance_point_id');
+        config(['area_endpoints.groups' => [['area_ids' => [1,2], 'floor' => 0, 'area_type' => 'courtyard']]]);
+        $this->assertContains(502, $lookup());
+        $this->assertNotContains(504, $lookup());
+        DB::statement("UPDATE areas SET attrs = '{\"access_policy\":{\"public_access\":false}}' WHERE id = 2");
+        $this->assertNotContains(502, $lookup());
+    }
+}
