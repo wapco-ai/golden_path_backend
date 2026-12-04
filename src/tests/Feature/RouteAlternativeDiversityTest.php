@@ -322,6 +322,66 @@ class RouteAlternativeDiversityTest extends TestCase
             FROM areas WHERE id=?", [json_encode($detour['geo']['geometry']),$obstacle]));
     }
 
+    public function test_snapped_endpoints_keep_the_main_route_and_offer_only_open_distinct_corridors(): void
+    {
+        foreach ([
+            '2026_11_09_090000_add_nearby_route_destination',
+            '2026_11_09_110000_add_nearby_route_origin',
+            '2026_11_18_120000_route_from_snapped_origin',
+            '2026_12_04_120000_nearby_route_alternatives',
+        ] as $migration) {
+            (require database_path("migrations/{$migration}.php"))->up();
+        }
+        $this->buildCorridors();
+        $startArea = DB::table('doors')->where('id', $this->corridorDoors['middle'][0])->value('from_area');
+        foreach ([48,68] as $y) {
+            $side = $this->area([-10,$y-2,0,$y+2]);
+            $this->door($side, $startArea, 0, $y);
+        }
+        $private = $this->area([-6,58,-1,62]);
+        DB::table('areas')->where('id',$private)->update([
+            'is_closed'=>true, 'attrs'=>json_encode(['access_policy'=>['public_access'=>false]]),
+        ]);
+        $this->rebuild([0]);
+
+        $url = '/api/v1/routing/route';
+        $body = [
+            'origin'=>$this->point(-3,60) + ['type'=>'coordinate','floor'=>0],
+            'destination'=>$this->destination + ['type'=>'coordinate','floor'=>0],
+            'mode'=>'walk','gender'=>'both','lang'=>'en','allowNearbyDestination'=>true,
+        ];
+        foreach (['nearbyOrigin','nearbyDestination'] as $snapped) {
+            if ($snapped === 'nearbyDestination') {
+                [$body['origin'],$body['destination']] = [$body['destination'],$body['origin']];
+            }
+            $main = $this->postJson($url,$body + ['maxAlternatives'=>0])->assertOk()
+                ->assertJsonPath("geo.properties.{$snapped}.floor",0)->assertJsonPath('alternatives',[])->json();
+            foreach ([1,2] as $limit) {
+                $route = $this->postJson($url,$body + ['maxAlternatives'=>$limit])->assertOk()->json();
+                $this->assertSame($main['geo'],$route['geo']);
+                $this->assertSame($main['steps'],$route['steps']);
+                $this->assertCount($limit,$route['alternatives']);
+                $corridors = [$this->usedCorridor($route)];
+                $coords = $main['geo']['geometry']['coordinates'];
+                foreach ($route['alternatives'] as $alt) {
+                    $corridors[] = $this->usedCorridor($alt);
+                    $altCoords = $alt['geo']['geometry']['coordinates'];
+                    $this->assertSame($coords[0],$altCoords[0]);
+                    $this->assertSame(end($coords),end($altCoords));
+                    $this->assertSame($main['geo']['properties'][$snapped]['coordinates'],
+                        $alt['geo']['properties'][$snapped]['coordinates']);
+                }
+                $this->assertCount($limit+1,array_unique($corridors));
+            }
+        }
+
+        DB::table('doors')->whereIn('id',[...$this->corridorDoors['north'],...$this->corridorDoors['south']])
+            ->update(['is_open'=>false]);
+        [$body['origin'],$body['destination']] = [$body['destination'],$body['origin']];
+        $this->postJson($url,$body + ['maxAlternatives'=>2])->assertOk()
+            ->assertJsonPath('geo.properties.nearbyOrigin.floor',0)->assertJsonPath('alternatives',[]);
+    }
+
     public function test_closed_corridors_are_not_reintroduced_as_alternatives(): void
     {
         $this->buildCorridors();
