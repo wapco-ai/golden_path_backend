@@ -67,6 +67,28 @@ class GuidanceAreaSelectionTest extends TestCase
         $this->assertSame([503], array_column(GuidanceAreaPoints::forObserver($observer['lng'], $observer['lat'], -1, $observer), 'guidance_point_id'));
     }
 
+    public function test_http_lookup_shows_far_aligned_photo_and_never_uses_the_neighbor_as_fallback(): void
+    {
+        DB::statement('CREATE TEMP TABLE guidance_point_images (id bigint, point_id bigint, image_key text,
+            image_url text, sort_order integer DEFAULT 1, view_orientation text, azimuth_deg numeric,
+            fov_deg numeric DEFAULT 60, caption text, attrs jsonb) ON COMMIT DROP');
+        DB::statement("INSERT INTO guidance_point_images (id,point_id,image_key,azimuth_deg) VALUES
+            (101,501,'guidance/east.jpg',60), (102,501,'guidance/west.jpg',240),
+            (103,502,'guidance/neighbor.jpg',60)");
+        config(['guidance.local_north_offset_deg' => 30]);
+        $geo = $this->geo(730020, 4000090);
+        $url = '/api/v1/landmark-view-image?' . http_build_query([
+            'geo' => $geo, 'scope_geo' => $geo, 'floor' => 0, 'heading' => 90,
+            'source' => 'guidance_points', 'fov' => 60, 'max_distance' => 250,
+        ]);
+        $this->getJson($url)->assertOk()->assertJsonPath('guidance_point_id', 501)->assertJsonPath('image.id', 101);
+
+        DB::delete('DELETE FROM guidance_point_images WHERE id = 101');
+        // The aligned neighbor is closer and now directly ahead on the other side of the polygon.
+        DB::update('UPDATE guidance_points SET geom = ST_SetSRID(ST_MakePoint(730050,4000101),32640) WHERE id = 502');
+        $this->getJson($url)->assertOk()->assertJsonPath('status', 'NO_MATCH')->assertJsonPath('image', null);
+    }
+
     public function test_only_complete_configured_groups_share_members(): void
     {
         $observer = $this->geo(730020, 4000090);
