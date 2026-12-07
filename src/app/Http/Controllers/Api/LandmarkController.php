@@ -509,7 +509,11 @@ class LandmarkController extends Controller
 
     private function bearingDegrees(float $fromLat, float $fromLng, float $toLat, float $toLng): ?float
     {
-        if (abs($fromLat - $toLat) < 1e-12 && abs($fromLng - $toLng) < 1e-12) {
+        // Rounded route coordinates can differ from the saved point by a fraction
+        // of a millimetre. Treat positions within one centimetre as coincident.
+        $northMeters = ($toLat - $fromLat) * 111195.0;
+        $eastMeters = ($toLng - $fromLng) * 111195.0 * cos(deg2rad(($fromLat + $toLat) / 2));
+        if (hypot($northMeters, $eastMeters) < 0.01) {
             return null;
         }
 
