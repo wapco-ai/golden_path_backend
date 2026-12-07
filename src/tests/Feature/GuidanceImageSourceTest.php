@@ -130,7 +130,7 @@ class GuidanceImageSourceTest extends TestCase
     public function test_rounded_route_endpoint_remains_eligible_as_coincident(): void
     {
         $this->points([$this->point(140, 36.287514841109, 59.614505669532, 0.00005)]);
-        $this->images([$this->image(358, 140, 'south', 198)]);
+        $this->images([$this->image(358, 140, 'north', 18)]);
         $this->storageUrl('/storage/358.jpg');
 
         $this->getJson($this->url([
