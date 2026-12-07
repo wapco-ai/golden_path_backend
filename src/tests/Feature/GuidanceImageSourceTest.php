@@ -127,6 +127,18 @@ class GuidanceImageSourceTest extends TestCase
             ->assertJsonPath('poi_id', null);
     }
 
+    public function test_rounded_route_endpoint_remains_eligible_as_coincident(): void
+    {
+        $this->points([$this->point(140, 36.287514841109, 59.614505669532, 0.00005)]);
+        $this->images([$this->image(358, 140, 'north', 18)]);
+        $this->storageUrl('/storage/358.jpg');
+
+        $this->getJson($this->url([
+            'geo' => ['lat' => 36.287514841, 'lng' => 59.614505670],
+            'heading' => 48,
+        ]))->assertOk()->assertJsonPath('guidance_point_id', 140)->assertJsonPath('image.id', 358);
+    }
+
     public function test_nearest_visible_point_without_images_switches_to_next_point(): void
     {
         $near = $this->point(13, self::LAT + 0.0003, self::LNG, 30);
