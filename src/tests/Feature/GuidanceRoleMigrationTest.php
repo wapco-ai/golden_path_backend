@@ -83,6 +83,14 @@ class GuidanceRoleMigrationTest extends TestCase
             $this->markTestSkipped('Full spatial HTTP flow requires isolated PostgreSQL/PostGIS.');
         }
         config(['app.jwt_secret'=>'guidance-form-isolated-test-secret']);
+        // The isolated role-migration suite does not install the application timing table.
+        DB::statement('CREATE TEMP TABLE routing_timing_settings (
+            singleton boolean PRIMARY KEY, navigation_policy jsonb NOT NULL
+        ) ON COMMIT DROP');
+        DB::table('routing_timing_settings')->insert([
+            'singleton' => true,
+            'navigation_policy' => json_encode(['_options' => ['guidance_default_radius_m' => 42.25]], JSON_THROW_ON_ERROR),
+        ]);
         Storage::fake('public');
         $this->migration()->up();
         $user = DB::table('users')->insertGetId(['name'=>'Guidance fixture', 'is_admin'=>true]);
@@ -93,7 +101,7 @@ class GuidanceRoleMigrationTest extends TestCase
         $created = $this->postJson($endpoint, ['floor'=>0, 'x'=>59.612, 'y'=>36.286, 'title'=>'Guidance fixture'], $headers)
             ->assertCreated()->assertJsonPath('data.title', 'Guidance fixture');
         $id = $created->json('id');
-        $this->getJson($endpoint.'/'.$id, $headers)->assertOk();
+        $this->getJson($endpoint.'/'.$id, $headers)->assertOk()->assertJsonPath('data.coverage_radius_m', 42.25);
         $this->getJson($endpoint, $headers)->assertOk();
         $this->patchJson($endpoint.'/'.$id, ['title'=>'Updated guidance'], $headers)->assertOk()->assertJsonPath('data.title', 'Updated guidance');
         $this->postJson('/api/v1/doors', [], $headers)->assertForbidden();
