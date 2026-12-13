@@ -19,7 +19,7 @@ class DashboardController extends Controller
     public function userVisits(Request $request)
     {
         $data = $request->validate([
-            'range' => ['nullable', Rule::in(['week', 'month', 'quarter', 'year'])],
+            'range' => ['nullable', Rule::in(['today', 'week', 'month', 'quarter', 'year'])],
         ]);
 
         return response()->json(
@@ -30,7 +30,7 @@ class DashboardController extends Controller
     public function commentStats(Request $request)
     {
         $data = $request->validate([
-            'range' => ['nullable', Rule::in(['week', 'month', 'quarter', 'year'])],
+            'range' => ['nullable', Rule::in(['today', 'week', 'month', 'quarter', 'year'])],
         ]);
 
         return response()->json(

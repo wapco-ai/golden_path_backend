@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\NavigationOptions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -13,8 +14,21 @@ class NavigationSettingsController extends Controller
 
     private function payload(object $row): array
     {
-        return ['policy' => json_decode($row->navigation_policy, true, 512, JSON_THROW_ON_ERROR) + self::REROUTE_DEFAULTS,
-            'version' => (int) $row->navigation_version, 'walk_speed_mps' => (float) $row->walk_speed_mps];
+        $stored = json_decode($row->navigation_policy, true, 512, JSON_THROW_ON_ERROR);
+        $options = NavigationOptions::fromPolicy($stored);
+        unset($stored['_options']);
+        return [
+            'policy' => $stored + self::REROUTE_DEFAULTS,
+            'options_version' => NavigationOptions::version(),
+            'options' => $options,
+            'capabilities' => [
+                'guidance' => NavigationOptions::imageLimits(),
+                'floors' => NavigationOptions::floors(),
+                'dashboard_today' => true,
+            ],
+            'version' => (int) $row->navigation_version,
+            'walk_speed_mps' => (float) $row->walk_speed_mps,
+        ];
     }
 
     public function show()
@@ -28,6 +42,8 @@ class NavigationSettingsController extends Controller
     {
         $data = $request->validate([
             'version' => ['required', 'integer', 'min:1'],
+            'options_version' => ['required_with:options', 'integer', 'in:' . NavigationOptions::version()],
+            'options' => ['required_with:options_version', 'array'],
             'walk_speed_mps' => ['required', 'numeric', 'between:0.2,3'],
             'policy' => ['required', 'array:gps_enabled,warning_uncertainty_m,snap_distance_m,arrival_radius_m,qr_accuracy_m,manual_accuracy_m,step_length_m,drift_per_meter,heading_max_age_ms,measurement_max_age_ms,route_window_m,heading_tolerance_deg,arrival_samples,arrival_dwell_ms,gps_max_accuracy_m,gps_progress_accuracy_m,gps_arrival_accuracy_m,reroute_gps_accuracy_m,reroute_distance_m'],
             'policy.gps_enabled' => ['required', 'boolean'],
@@ -50,6 +66,7 @@ class NavigationSettingsController extends Controller
             'policy.reroute_gps_accuracy_m' => ['sometimes', 'required', 'numeric', 'between:1,20'],
             'policy.reroute_distance_m' => ['sometimes', 'required', 'numeric', 'between:3,60'],
         ]);
+        $options = array_key_exists('options', $data) ? NavigationOptions::validated($data['options']) : null;
         $policy = $data['policy'];
         foreach ($policy as $key => $value) {
             $policy[$key] = $key === 'gps_enabled' ? (bool) $value : ($key === 'arrival_samples' ? (int) $value : (float) $value);
@@ -60,11 +77,21 @@ class NavigationSettingsController extends Controller
             || $policy['gps_progress_accuracy_m'] > $policy['gps_max_accuracy_m']) {
             throw ValidationException::withMessages(['policy' => 'Inconsistent navigation thresholds']);
         }
-        return DB::transaction(function () use ($data, $policy) {
+        return DB::transaction(function () use ($data, $policy, $options) {
             $row = DB::table('routing_timing_settings')->where('singleton', true)->lockForUpdate()->first();
             abort_unless($row, 503, 'Navigation settings unavailable');
             abort_if((int) $row->navigation_version !== (int) $data['version'], 409, 'Settings changed; reload before saving');
-            $policy += array_intersect_key($this->payload($row)['policy'], self::REROUTE_DEFAULTS);
+            $previous = json_decode($row->navigation_policy, true, 512, JSON_THROW_ON_ERROR);
+            $policy += array_intersect_key($previous, self::REROUTE_DEFAULTS) + self::REROUTE_DEFAULTS;
+            if ($policy['reroute_gps_accuracy_m'] > $policy['gps_max_accuracy_m']) {
+                throw ValidationException::withMessages([
+                    'policy.reroute_gps_accuracy_m' => 'Rerouting accuracy cannot exceed GPS acquisition accuracy.',
+                ]);
+            }
+            // Old clients may edit the original fields without knowing the new schema.
+            if ($options !== null || isset($previous['_options'])) {
+                $policy['_options'] = $options ?? $previous['_options'];
+            }
             DB::table('routing_timing_settings')->where('singleton', true)->update([
                 'navigation_policy' => json_encode($policy, JSON_THROW_ON_ERROR),
                 'navigation_version' => $row->navigation_version + 1,

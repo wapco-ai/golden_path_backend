@@ -4,7 +4,10 @@ namespace Tests\Feature;
 
 use App\Http\Requests\StoreLocationShareRequest;
 use App\Support\PhoneNormalizer;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Mockery;
 use Tests\TestCase;
 
 // No database access: validation, authorization and routing-source contracts only.
@@ -12,6 +15,10 @@ class LocationShareContractTest extends TestCase
 {
     public function test_request_requires_valid_coordinate_and_supported_floor(): void
     {
+        $floors = Mockery::mock(Builder::class);
+        $floors->shouldReceive('orderByDesc')->with('sort_order')->andReturnSelf();
+        $floors->shouldReceive('pluck')->with('floor')->andReturn(collect([2, 0, -1]));
+        DB::shouldReceive('table')->with('routing_floors')->andReturn($floors);
         $rules = (new StoreLocationShareRequest())->rules();
 
         $valid = Validator::make([

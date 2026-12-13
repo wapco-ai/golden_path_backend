@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Services\PublicMediaUrl;
 use App\Http\Controllers\Controller;
 use App\Services\GuidancePointImageService;
+use App\Services\NavigationOptions;
+use Illuminate\Validation\Rule;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,6 +16,8 @@ use Throwable;
 class GuidancePointController extends Controller
 {
     public function __construct(private readonly GuidancePointImageService $images) {}
+
+    private array $limits;
 
     public function index(Request $request): JsonResponse
     {
@@ -95,7 +99,7 @@ class GuidancePointController extends Controller
             $row = DB::selectOne(
                 "INSERT INTO guidance_points
                     (floor, area_id, title, description, x, y, view_direction, azimuth_deg, coverage_radius_m, sort_order, primary_image_url, is_active, created_by, updated_by, geom, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 100.00), COALESCE(?, 0), ?, COALESCE(?, true), ?, ?, ST_Transform(ST_SetSRID(ST_MakePoint(?, ?), 4326), 32640), now(), now())
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0), ?, COALESCE(?, true), ?, ?, ST_Transform(ST_SetSRID(ST_MakePoint(?, ?), 4326), 32640), now(), now())
                  RETURNING id",
                 [
                     (int) $data['floor'],
@@ -106,7 +110,7 @@ class GuidancePointController extends Controller
                     (float) $data['y'],
                     $data['view_direction'] ?? null,
                     $data['azimuth_deg'] ?? null,
-                    $data['coverage_radius_m'] ?? 100.00,
+                    $data['coverage_radius_m'] ?? $this->limits['radius'],
                     $data['sort_order'] ?? 0,
                     $data['primary_image_url'] ?? null,
                     array_key_exists('is_active', $data) ? (bool) $data['is_active'] : true,
@@ -217,12 +221,9 @@ class GuidancePointController extends Controller
         }
 
         $retainedCount = count($retainedIds);
-        if ($retainedCount + count($files) > GuidancePointImageService::MAX_IMAGES) {
-            return $this->error(
-                'A guidance point can have at most 4 images.',
-                422,
-                ['images' => ['A guidance point can have at most 4 images.']]
-            );
+        // Lowering the upload limit must not delete existing images or prevent metadata-only edits.
+        if ($hasNewImages && $retainedCount + count($files) > $this->limits['max_images']) {
+            return $this->tooManyImages();
         }
 
         $stored = [];
@@ -434,9 +435,10 @@ class GuidancePointController extends Controller
 
     private function validator(Request $request, bool $isUpdate)
     {
-        $maxKb = (int) env('GUIDANCE_POINTS_IMAGE_MAX_KB', 5120);
+        $this->limits = NavigationOptions::guidance();
+        $maxKb = $this->limits['max_kb'];
         return Validator::make($request->all(), [
-            'floor' => [$isUpdate ? 'sometimes' : 'required', 'integer', 'in:-1,0'],
+            'floor' => [$isUpdate ? 'sometimes' : 'required', 'integer', Rule::in(NavigationOptions::floors()['guidance'])],
             'area_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'title' => ['sometimes', 'nullable', 'string', 'max:160'],
             'description' => ['sometimes', 'nullable', 'string', 'max:5000'],
@@ -444,7 +446,7 @@ class GuidancePointController extends Controller
             'y' => [$isUpdate ? 'sometimes' : 'required', 'numeric', 'between:-90,90'],
             'view_direction' => ['sometimes', 'nullable', 'string', 'max:40'],
             'azimuth_deg' => ['sometimes', 'nullable', 'numeric', 'gte:0', 'lt:360'],
-            'coverage_radius_m' => ['sometimes', 'required', 'numeric', 'min:0.01', 'lte:100', 'decimal:0,2'],
+            'coverage_radius_m' => ['sometimes', 'required', 'numeric', 'between:0.01,100', 'decimal:0,2'],
             'sort_order' => ['sometimes', 'integer', 'min:0'],
             'primary_image_url' => [
                 'sometimes', 'nullable', 'string', 'max:2048',
@@ -461,19 +463,19 @@ class GuidancePointController extends Controller
                 },
             ],
             'is_active' => ['sometimes', 'boolean'],
-            'images' => ['sometimes', 'array', 'max:' . GuidancePointImageService::MAX_IMAGES],
-            'images.*' => ['file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:' . $maxKb],
-            'image_orientations' => ['sometimes', 'array', 'max:' . GuidancePointImageService::MAX_IMAGES],
+            'images' => ['sometimes', 'array', 'max:' . $this->limits['max_images']],
+            'images.*' => ['file', 'image', 'mimes:' . implode(',', $this->limits['extensions']), 'extensions:' . implode(',', $this->limits['extensions']), 'max:' . $maxKb],
+            'image_orientations' => ['sometimes', 'array', 'max:' . $this->limits['max_images']],
 
             'image_orientations.*' => ['nullable', 'string', 'in:north,north_east,east,south_east,south,south_west,west,north_west,unknown'],
 
-            'image_azimuths' => ['sometimes', 'array', 'max:' . GuidancePointImageService::MAX_IMAGES],
+            'image_azimuths' => ['sometimes', 'array', 'max:' . $this->limits['max_images']],
             'image_azimuths.*' => ['nullable', 'numeric', 'gte:0', 'lt:360'],
 
-            'image_fovs' => ['sometimes', 'array', 'max:' . GuidancePointImageService::MAX_IMAGES],
+            'image_fovs' => ['sometimes', 'array', 'max:' . $this->limits['max_images']],
             'image_fovs.*' => ['nullable', 'numeric', 'gt:0', 'lte:180'],
 
-            'image_captions' => ['sometimes', 'array', 'max:' . GuidancePointImageService::MAX_IMAGES],
+            'image_captions' => ['sometimes', 'array', 'max:' . $this->limits['max_images']],
             'image_captions.*' => ['nullable', 'string', 'max:160'],
 
             'existing_image_ids' => ['sometimes', 'array'],
@@ -550,12 +552,15 @@ class GuidancePointController extends Controller
         return is_array($files) ? array_values($files) : [$files];
     }
 
+    private function tooManyImages(): JsonResponse
+    {
+        $message = 'Maximum images per guidance point: ' . $this->limits['max_images'];
+        return $this->error($message, 422, ['images' => [$message]]);
+    }
+
     private function validateImageCount(array $files): ?JsonResponse
     {
-        if (count($files) > GuidancePointImageService::MAX_IMAGES) {
-            return $this->error('A guidance point can have at most 4 images.', 422, ['images' => ['A guidance point can have at most 4 images.']]);
-        }
-        return null;
+        return count($files) > $this->limits['max_images'] ? $this->tooManyImages() : null;
     }
 
     private function parseSort(mixed $sort): array
