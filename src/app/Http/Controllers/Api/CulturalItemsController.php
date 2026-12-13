@@ -509,7 +509,7 @@ class CulturalItemsController extends Controller
             'location.lng' => ['required_with:location', 'numeric', 'between:-180,180'],
             'placeType' => ['sometimes', 'string', Rule::in($placeTypes)],
 
-            'floor' => ['sometimes', 'nullable', 'integer'],
+            'floor' => ['bail', 'sometimes', 'nullable', 'integer', 'between:-32768,32767', 'exists:routing_floors,floor'],
 
             'translations' => [$isUpdate ? 'sometimes' : 'required', 'array'],
             'translations.fa.title' => ['nullable', 'string'],

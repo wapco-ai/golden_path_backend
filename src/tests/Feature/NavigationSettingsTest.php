@@ -21,6 +21,14 @@ class NavigationSettingsTest extends TestCase
         $sql = file_get_contents(database_path('sql/20261111_120000_navigation_policy.up.sql'));
         preg_match("/DEFAULT '(.*?)'::jsonb/s", $sql, $match);
         $this->policy = json_decode($match[1], true, 512, JSON_THROW_ON_ERROR);
+        Schema::create('routing_floors', function (Blueprint $t) {
+            $t->integer('floor')->primary();
+            $t->integer('sort_order');
+        });
+        DB::table('routing_floors')->insert([
+            ['floor' => 0, 'sort_order' => 0], ['floor' => -1, 'sort_order' => -1],
+            ['floor' => 2, 'sort_order' => 2],
+        ]);
         Schema::create('routing_timing_settings', function (Blueprint $t) {
             $t->boolean('singleton')->primary(); $t->double('walk_speed_mps');
             $t->json('navigation_policy'); $t->integer('navigation_version'); $t->timestamp('navigation_updated_at');
@@ -94,6 +102,44 @@ class NavigationSettingsTest extends TestCase
             ->assertJsonPath('walk_speed_mps', 0.9);
         $this->putJson('/api/v1/admin/navigation-settings', $this->payload(), $this->auth())->assertConflict();
         $this->getJson('/api/v1/navigation-settings')->assertJsonPath('policy.warning_uncertainty_m', 25);
+    }
+
+    public function test_extended_settings_are_versioned_and_preserved_by_older_clients(): void
+    {
+        $response = $this->getJson('/api/v1/admin/navigation-settings', $this->auth())
+            ->assertOk()->assertJsonPath('options_version', 1)
+            ->assertJsonPath('options.max_alternatives', 2)
+            ->assertJsonPath('capabilities.floors.guidance', [0, -1])
+            ->assertJsonPath('capabilities.floors.culture', [2, 0, -1]);
+        $options = $response->json('options');
+        $this->assertCount(19, $options);
+        $options['max_alternatives'] = 0;
+        $update = $this->payload() + ['options_version' => 1, 'options' => $options];
+        $this->putJson('/api/v1/admin/navigation-settings', $update, $this->auth())
+            ->assertOk()->assertJsonPath('version', 2)->assertJsonPath('options.max_alternatives', 0);
+        $this->putJson('/api/v1/admin/navigation-settings', $update, $this->auth())->assertConflict();
+        $old = $this->payload(['gps_enabled' => true]);
+        $old['version'] = 2;
+        $this->putJson('/api/v1/admin/navigation-settings', $old, $this->auth())->assertOk();
+        $public = $this->getJson('/api/v1/navigation-settings')->assertOk()
+            ->assertJsonPath('version', 3)->assertJsonPath('policy.gps_enabled', true)
+            ->assertJsonPath('options.max_alternatives', 0);
+        $this->assertArrayNotHasKey('_options', $public->json('policy'));
+    }
+
+    public function test_invalid_options_and_conflicting_gps_accuracy_do_not_write(): void
+    {
+        $options = $this->getJson('/api/v1/navigation-settings')->assertOk()->json('options');
+        foreach ([['max_alternatives' => 4], ['max_alternatives' => 1.5], ['guidance_default_radius_m' => 1.111],
+            ['guidance_max_images' => 0], ['unknown' => 1]] as $changes) {
+            $this->putJson('/api/v1/admin/navigation-settings', $this->payload() + [
+                'options_version' => 1, 'options' => array_replace($options, $changes),
+            ], $this->auth())->assertUnprocessable();
+        }
+        $this->putJson('/api/v1/admin/navigation-settings', $this->payload([
+            'gps_max_accuracy_m' => 10, 'reroute_gps_accuracy_m' => 11,
+        ]), $this->auth())->assertUnprocessable();
+        $this->assertSame(1, DB::table('routing_timing_settings')->value('navigation_version'));
     }
 
     public function test_invalid_and_inconsistent_thresholds_are_rejected_without_partial_update(): void

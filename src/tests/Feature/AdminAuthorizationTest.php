@@ -26,6 +26,19 @@ class AdminAuthorizationTest extends TestCase
     {
         parent::setUp();
         config(['app.jwt_secret' => 'isolated-admin-access-test-secret']);
+        Schema::create('routing_floors', function (Blueprint $t) {
+            $t->integer('floor')->primary();
+            $t->integer('sort_order');
+        });
+        DB::table('routing_floors')->insert([
+            ['floor' => 0, 'sort_order' => 0], ['floor' => -1, 'sort_order' => -1],
+            ['floor' => 2, 'sort_order' => 2],
+        ]);
+        Schema::create('routing_timing_settings', function (Blueprint $t) {
+            $t->boolean('singleton')->primary();
+            $t->json('navigation_policy');
+        });
+        DB::table('routing_timing_settings')->insert(['singleton' => true, 'navigation_policy' => '{}']);
         Schema::create('users', function (Blueprint $t) {
             $t->id(); $t->string('name')->nullable(); $t->string('username')->nullable();
             $t->string('email')->nullable(); $t->boolean('is_admin')->default(true);

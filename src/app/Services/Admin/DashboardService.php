@@ -41,41 +41,64 @@ class DashboardService
      */
     public function userVisits(string $range): array
     {
-        // اینجا فرض کردیم route_logs.meta دارای user_id/userId است و created_at هم داریم
-        // اگر شما جدول دیگری برای Visit دارید، همین بخش Query را عوض کن.
+        [$from, $until, $metadata] = $this->period($range);
+        $day = $this->visitDayExpression();
+        $rows = DB::table('route_logs')
+            ->selectRaw("$day as d, COUNT(*) as c")
+            ->where('ts', '>=', $from->copy()->utc()->format('Y-m-d H:i:sP'))
+            ->where('ts', '<', $until->copy()->utc()->format('Y-m-d H:i:sP'))
+            ->groupBy('d')->orderBy('d')->get();
 
-        return match ($range) {
-            'week'    => $this->visitsByLastDays(7,  $this->weekdayFaLabels()),
-            'month'   => $this->visitsByLastDays(30, $this->persianNumberLabels(1, 30)),
-            'quarter' => $this->visitsByWeeks(12),
-            'year'    => $this->visitsByMonths(12),
-            default   => $this->visitsByLastDays(7,  $this->weekdayFaLabels()),
-        };
+        $counts = [];
+        foreach ($rows as $row) {
+            $counts[(string) $row->d] = (int) $row->c;
+        }
+        // Group only the days inside the chosen interval, including partial weeks/months.
+        $labels = $data = $buckets = [];
+        for ($date = $from->copy(), $i = 0; $date->lt($until); $date->addDay(), $i++) {
+            $bucket = match ($range) {
+                'quarter' => intdiv($i, 7),
+                'year' => $date->format('Y-m'),
+                default => $i,
+            };
+            $d = $date->toDateString();
+            if (!isset($data[$bucket])) {
+                $labels[$bucket] = match ($range) {
+                    'quarter' => 'هفته ' . $this->toPersianNumber((string) ($bucket + 1)),
+                    'year' => $this->monthNameFa((int) $date->month),
+                    'month' => $this->toPersianNumber((string) ($i + 1)),
+                    default => $this->weekdayNameFa((int) $date->dayOfWeekIso),
+                };
+                $data[$bucket] = 0;
+                $buckets[$bucket] = ['from' => $d, 'days' => 0];
+            }
+            $data[$bucket] += $counts[$d] ?? 0;
+            $buckets[$bucket]['to'] = $d;
+            $buckets[$bucket]['days']++;
+        }
+        return $metadata + [
+            'labels' => array_values($labels),
+            'data' => array_values($data),
+            'buckets' => array_values($buckets),
+            'maxYAxis' => $this->niceMax(max($data ?: [0])),
+        ];
     }
 
     public function commentStats(string $range): array
     {
-        $to = Carbon::now();
-        $from = match ($range) {
-            'week'    => $to->copy()->subDays(6)->startOfDay(),
-            'month'   => $to->copy()->subDays(29)->startOfDay(),
-            'quarter' => $to->copy()->subDays(89)->startOfDay(),
-            'year'    => $to->copy()->subDays(364)->startOfDay(),
-            default   => $to->copy()->subDays(6)->startOfDay(),
-        };
+        [$from, $until, $metadata] = $this->period($range);
+        $result = DB::table('user_feedbacks')
+            ->where('created_at', '>=', $from->copy()->utc()->format('Y-m-d H:i:sP'))
+            ->where('created_at', '<', $until->copy()->utc()->format('Y-m-d H:i:sP'))
+            ->selectRaw("COUNT(*) as total,
+                COUNT(CASE WHEN status = 'approved' THEN 1 END) as approved,
+                COUNT(CASE WHEN status = 'rejected' THEN 1 END) as rejected")
+            ->first();
 
-        // user_feedbacks: فرض status: approved/rejected/pending
-        $base = DB::table('user_feedbacks')
-            ->whereBetween('created_at', [$from, $to]);
-
-        $total    = (clone $base)->count();
-        $approved = (clone $base)->where('status', 'approved')->count();
-        $rejected = (clone $base)->where('status', 'rejected')->count();
-
-        return [
-            'total'    => (int)$total,
-            'approved' => (int)$approved,
-            'rejected' => (int)$rejected,
+        return $metadata + [
+            'total' => (int) $result->total,
+            'approved' => (int) $result->approved,
+            'rejected' => (int) $result->rejected,
         ];
     }
 
@@ -305,115 +328,33 @@ class DashboardService
     // Helpers
     // ------------------------
 
-    private function visitsByLastDays(int $days, array $labels): array
+    private const BUSINESS_ZONE = 'Asia/Tehran';
+    private const RANGE_DAYS = ['today' => 1, 'week' => 7, 'month' => 30, 'quarter' => 90, 'year' => 365];
+
+    private function period(string $range): array
     {
-        $to = Carbon::now()->endOfDay();
-        $from = Carbon::now()->subDays($days - 1)->startOfDay();
-
-        $rows = DB::table('route_logs')
-            ->selectRaw("DATE(ts) as d, COUNT(*)::int as c")
-            ->whereBetween('ts', [$from, $to])
-            ->groupBy('d')
-            ->orderBy('d')
-            ->get();
-
-        $map = [];
-        foreach ($rows as $r) {
-            $map[(string)$r->d] = (int)$r->c;
-        }
-
-        $data = [];
-        for ($i = 0; $i < $days; $i++) {
-            $day = $from->copy()->addDays($i)->toDateString();
-            $data[] = $map[$day] ?? 0;
-        }
-
-        $max = max($data ?: [0]);
-
-        return [
-            'labels'   => $labels,
-            'data'     => $data,
-            'maxYAxis' => $this->niceMax($max),
-        ];
+        $days = self::RANGE_DAYS[$range] ?? self::RANGE_DAYS['week'];
+        $today = Carbon::now(self::BUSINESS_ZONE)->startOfDay();
+        $from = $today->copy()->subDays($days - 1);
+        $until = $today->copy()->addDay();
+        return [$from, $until, [
+            'from' => $from->toDateString(), 'to' => $today->toDateString(),
+            'days' => $days, 'timezone' => self::BUSINESS_ZONE,
+        ]];
     }
 
-    private function visitsByWeeks(int $weeks): array
+    private function visitDayExpression(): string
     {
-        $to = Carbon::now()->endOfDay();
-        $from = Carbon::now()->subWeeks($weeks - 1)->startOfWeek();
-
-        $rows = DB::table('route_logs')
-            ->selectRaw("DATE_TRUNC('week', ts) as w, COUNT(*)::int as c")
-            ->whereBetween('ts', [$from, $to])
-            ->groupBy('w')
-            ->orderBy('w')
-            ->get();
-
-        $map = [];
-        foreach ($rows as $r) {
-            $map[Carbon::parse($r->w)->toDateString()] = (int)$r->c;
+        // Keep the time bounds on the indexed column. Only the day grouping needs a conversion.
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            DB::connection()->getPdo()->sqliteCreateFunction('visit_local_day',
+                static fn($ts) => Carbon::parse($ts, 'UTC')->setTimezone(self::BUSINESS_ZONE)->toDateString(), 1);
+            return 'visit_local_day(ts)';
         }
-
-        $labels = [];
-        $data = [];
-        for ($i = 0; $i < $weeks; $i++) {
-            $start = $from->copy()->addWeeks($i)->toDateString();
-            $labels[] = "هفته " . $this->toPersianNumber((string)($i + 1));
-            $data[] = $map[$start] ?? 0;
-        }
-
-        $max = max($data ?: [0]);
-
-        return [
-            'labels'   => $labels,
-            'data'     => $data,
-            'maxYAxis' => $this->niceMax($max),
-        ];
-    }
-
-    private function visitsByMonths(int $months): array
-    {
-        $to = Carbon::now()->endOfMonth();
-        $from = Carbon::now()->subMonths($months - 1)->startOfMonth();
-
-        $rows = DB::table('route_logs')
-            ->selectRaw("DATE_TRUNC('month', ts) as m, COUNT(*)::int as c")
-            ->whereBetween('ts', [$from, $to])
-            ->groupBy('m')
-            ->orderBy('m')
-            ->get();
-
-        $map = [];
-        foreach ($rows as $r) {
-            $map[Carbon::parse($r->m)->format('Y-m')] = (int)$r->c;
-        }
-
-        $labels = [];
-        $data = [];
-        for ($i = 0; $i < $months; $i++) {
-            $d = $from->copy()->addMonths($i);
-            $labels[] = $this->monthNameFa((int)$d->month);
-            $data[] = $map[$d->format('Y-m')] ?? 0;
-        }
-
-        $max = max($data ?: [0]);
-
-        return [
-            'labels'   => $labels,
-            'data'     => $data,
-            'maxYAxis' => $this->niceMax($max),
-        ];
-    }
-
-    private function weekdayFaLabels(): array
-    {
-        // آخرین 7 روز: از 6 روز قبل تا امروز
-        $base = Carbon::now()->subDays(6);
-        $names = [];
-        for ($i = 0; $i < 7; $i++) {
-            $names[] = $this->weekdayNameFa((int)$base->copy()->addDays($i)->dayOfWeekIso);
-        }
-        return $names;
+        $type = DB::getSchemaBuilder()->getColumnType('route_logs', 'ts');
+        $instant = in_array($type, ['timestamp', 'timestamp without time zone'], true)
+            ? "(ts AT TIME ZONE 'UTC')" : 'ts';
+        return "DATE($instant AT TIME ZONE '" . self::BUSINESS_ZONE . "')";
     }
 
     private function weekdayNameFa(int $iso): string
@@ -447,15 +388,6 @@ class DashboardService
             12 => 'دسامبر',
             default => '—',
         };
-    }
-
-    private function persianNumberLabels(int $from, int $to): array
-    {
-        $out = [];
-        for ($i = $from; $i <= $to; $i++) {
-            $out[] = $this->toPersianNumber((string)$i);
-        }
-        return $out;
     }
 
     private function toPersianNumber(string $s): string

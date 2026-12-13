@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "fields": {
+    "max_alternatives": {
+      "default": 2,
+      "min": 0,
+      "max": 3,
+      "integer": true
+    },
+    "reroute_samples": {
+      "default": 3,
+      "min": 2,
+      "max": 8,
+      "integer": true
+    },
+    "reroute_dwell_ms": {
+      "default": 3000,
+      "min": 500,
+      "max": 15000,
+      "integer": true
+    },
+    "reroute_cooldown_ms": {
+      "default": 8000,
+      "min": 2000,
+      "max": 60000,
+      "integer": true
+    },
+    "gps_recovery_samples": {
+      "default": 3,
+      "min": 2,
+      "max": 8,
+      "integer": true
+    },
+    "heading_recovery_samples": {
+      "default": 3,
+      "min": 2,
+      "max": 8,
+      "integer": true
+    },
+    "heading_stability_deg": {
+      "default": 30,
+      "min": 5,
+      "max": 60,
+      "integer": false
+    },
+    "calibration_max_accuracy_m": {
+      "default": 3,
+      "min": 0.5,
+      "max": 5,
+      "integer": false
+    },
+    "calibration_max_turn_deg": {
+      "default": 15,
+      "min": 3,
+      "max": 45,
+      "integer": false
+    },
+    "calibration_min_steps": {
+      "default": 20,
+      "min": 10,
+      "max": 100,
+      "integer": true
+    },
+    "calibration_min_distance_m": {
+      "default": 20,
+      "min": 10,
+      "max": 100,
+      "integer": false
+    },
+    "calibration_min_duration_ms": {
+      "default": 8000,
+      "min": 3000,
+      "max": 60000,
+      "integer": true
+    },
+    "calibration_error_ratio": {
+      "default": 0.15,
+      "min": 0.05,
+      "max": 0.3,
+      "integer": false
+    },
+    "calibration_stride_tolerance": {
+      "default": 0.15,
+      "min": 0.05,
+      "max": 0.3,
+      "integer": false
+    },
+    "calibrated_drift_per_meter": {
+      "default": 0.15,
+      "min": 0.01,
+      "max": 1,
+      "integer": false
+    },
+    "map_label_radius_m": {
+      "default": 50,
+      "min": 1,
+      "max": 100,
+      "integer": false
+    },
+    "guidance_default_radius_m": {
+      "default": 100,
+      "min": 0.01,
+      "max": 100,
+      "integer": false
+    },
+    "guidance_max_images": {
+      "default": 4,
+      "min": 1,
+      "max": 4,
+      "integer": true
+    },
+    "guidance_image_kb": {
+      "default": 2048,
+      "min": 1,
+      "max": 5120,
+      "integer": true
+    }
+  }
+}

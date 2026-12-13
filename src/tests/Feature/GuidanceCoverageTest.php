@@ -29,8 +29,19 @@ class GuidanceCoverageTest extends TestCase
         return $request;
     }
 
-    private function controller(): GuidancePointController
+    private function controller(?float $configuredRadius = null): GuidancePointController
     {
+        $floors = Mockery::mock(Builder::class);
+        $floors->shouldReceive('orderByDesc')->with('sort_order')->andReturnSelf();
+        $floors->shouldReceive('pluck')->with('floor')->andReturn(collect([2, 0, -1]));
+        DB::shouldReceive('table')->with('routing_floors')->andReturn($floors);
+        $settings = Mockery::mock(Builder::class);
+        $settings->shouldReceive('where')->with('singleton', true)->andReturnSelf();
+        $policy = $configuredRadius === null ? '{}' : json_encode([
+            '_options' => ['guidance_default_radius_m' => $configuredRadius],
+        ], JSON_THROW_ON_ERROR);
+        $settings->shouldReceive('value')->with('navigation_policy')->andReturn($policy);
+        DB::shouldReceive('table')->with('routing_timing_settings')->andReturn($settings);
         $images = Mockery::mock(GuidancePointImageService::class);
         $images->shouldReceive('storeMany')->with([], 77, Mockery::type('array'))->andReturn([]);
         $images->shouldReceive('deleteKeys')->with([])->andReturnNull();
@@ -50,6 +61,8 @@ class GuidanceCoverageTest extends TestCase
     {
         return [
             'omitted defaults to 100' => [[], 100.0],
+            'configured radius overrides default' => [[], 43.25, 43.25],
+            'explicit radius wins over configuration' => [['coverage_radius_m' => '18.50'], 18.5, 43.25],
             'explicit old default stays 10' => [['coverage_radius_m' => '10'], 10.0],
             'explicit decimal' => [['coverage_radius_m' => '33.53'], 33.53],
             'maximum accepted' => [['coverage_radius_m' => '100.00'], 100.0],
@@ -57,17 +70,18 @@ class GuidanceCoverageTest extends TestCase
     }
 
     #[DataProvider('createRadii')]
-    public function test_create_binds_default_or_explicit_radius(array $extra, float $expected): void
+    public function test_create_binds_default_or_explicit_radius(array $extra, float $expected, ?float $configuredRadius = null): void
     {
         DB::shouldReceive('beginTransaction')->once();
         DB::shouldReceive('commit')->once();
         DB::shouldReceive('selectOne')->once()->withArgs(function ($sql, $bindings) use ($expected) {
-            $this->assertStringContainsString('COALESCE(?, 100.00)', $sql);
+            $this->assertStringContainsString('INSERT INTO guidance_points', $sql);
+            $this->assertStringNotContainsString('COALESCE(?, 100.00)', $sql);
             $this->assertSame($expected, (float) $bindings[8]);
             return true;
         })->andReturn((object) ['id' => 77]);
         $this->mockLog();
-        $response = $this->controller()->store($this->request(array_merge([
+        $response = $this->controller($configuredRadius)->store($this->request(array_merge([
             'floor' => 0, 'x' => 59.612, 'y' => 36.286,
         ], $extra)));
         $this->assertSame(201, $response->getStatusCode());
