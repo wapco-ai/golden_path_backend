@@ -93,6 +93,23 @@ class NavigationSettingsTest extends TestCase
         $this->assertSame(1, DB::table('routing_timing_settings')->value('navigation_version'));
     }
 
+    public function test_marker_tolerance_is_independent_and_survives_legacy_edits(): void
+    {
+        $url = '/api/v1/admin/navigation-settings';
+        $this->getJson('/api/v1/navigation-settings')->assertOk()->assertJsonPath('policy.marker_snap_m', 5);
+        foreach ([0, 10.1, null] as $invalid) {
+            $this->putJson($url, $this->payload(['marker_snap_m' => $invalid]), $this->auth())
+                ->assertUnprocessable()->assertJsonValidationErrors(['policy.marker_snap_m']);
+        }
+        $this->putJson($url, $this->payload(['marker_snap_m' => 10]), $this->auth())
+            ->assertOk()->assertJsonPath('policy.marker_snap_m', 10);
+        $legacy = $this->payload(['route_window_m' => 4]);
+        $legacy['version'] = 2;
+        $this->putJson($url, $legacy, $this->auth())->assertOk();
+        $this->getJson('/api/v1/navigation-settings')->assertOk()
+            ->assertJsonPath('policy.marker_snap_m', 10)->assertJsonPath('policy.route_window_m', 4);
+    }
+
     public function test_save_is_persistent_and_stale_editor_cannot_overwrite_it(): void
     {
         $payload = $this->payload(['warning_uncertainty_m' => 25]);
