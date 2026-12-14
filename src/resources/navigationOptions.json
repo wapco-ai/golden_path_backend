@@ -97,6 +97,12 @@
       "max": 100,
       "integer": false
     },
+    "guidance_local_north_offset_deg": {
+      "default": 49,
+      "min": -180,
+      "max": 180,
+      "integer": false
+    },
     "guidance_default_radius_m": {
       "default": 100,
       "min": 0.01,

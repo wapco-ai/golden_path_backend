@@ -75,13 +75,27 @@ class GuidanceAreaSelectionTest extends TestCase
         DB::statement("INSERT INTO guidance_point_images (id,point_id,image_key,azimuth_deg) VALUES
             (101,501,'guidance/east.jpg',60), (102,501,'guidance/west.jpg',240),
             (103,502,'guidance/neighbor.jpg',60)");
-        config(['guidance.local_north_offset_deg' => 30]);
+        // This integration suite runs against the baseline before timing migrations.
+        DB::statement('CREATE TEMP TABLE routing_timing_settings (
+            singleton boolean PRIMARY KEY, navigation_policy jsonb NOT NULL
+        ) ON COMMIT DROP');
+        DB::table('routing_timing_settings')->insert(['singleton' => true, 'navigation_policy' => '{}']);
         $geo = $this->geo(730020, 4000090);
         $url = '/api/v1/landmark-view-image?' . http_build_query([
             'geo' => $geo, 'scope_geo' => $geo, 'floor' => 0, 'heading' => 90,
             'source' => 'guidance_points', 'fov' => 60, 'max_distance' => 250,
         ]);
-        $this->getJson($url)->assertOk()->assertJsonPath('guidance_point_id', 501)->assertJsonPath('image.id', 101);
+        $this->getJson($url)->assertOk()->assertJsonPath('guidance_point_id', 501)->assertJsonPath('image.id', 101)
+            ->assertJsonPath('local_north_offset_deg', 49)->assertJsonPath('image_angle_diff_deg', 19);
+
+        // A saved rotation is effective on the next lookup, even with a previous-image hint.
+        $setOffset = static fn (int $angle) => DB::table('routing_timing_settings')->where('singleton', true)
+            ->update(['navigation_policy' => json_encode(['_options' => ['guidance_local_north_offset_deg' => $angle]])]);
+        $setOffset(80);
+        $this->getJson($url . '&previous_image_id=101')->assertOk()->assertJsonPath('status', 'NO_MATCH');
+        $setOffset(30);
+        $this->getJson($url)->assertOk()->assertJsonPath('image.id', 101)
+            ->assertJsonPath('local_north_offset_deg', 30)->assertJsonPath('image_angle_diff_deg', 0);
 
         DB::delete('DELETE FROM guidance_point_images WHERE id = 101');
         // The aligned neighbor is closer and now directly ahead on the other side of the polygon.
