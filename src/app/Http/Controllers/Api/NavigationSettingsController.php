@@ -90,7 +90,8 @@ class NavigationSettingsController extends Controller
             }
             // Old clients may edit the original fields without knowing the new schema.
             if ($options !== null || isset($previous['_options'])) {
-                $policy['_options'] = $options ?? $previous['_options'];
+                $policy['_options'] = $options === null ? $previous['_options']
+                    : $options + array_intersect_key($previous['_options'] ?? [], ['guidance_local_north_offset_deg' => true]);
             }
             DB::table('routing_timing_settings')->where('singleton', true)->update([
                 'navigation_policy' => json_encode($policy, JSON_THROW_ON_ERROR),

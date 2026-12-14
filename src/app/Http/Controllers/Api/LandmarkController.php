@@ -6,6 +6,7 @@ use App\Services\PublicMediaUrl;
 use App\Http\Controllers\Controller;
 use App\Services\AreaEndpointService;
 use App\Services\GuidanceAreaPoints;
+use App\Services\NavigationOptions;
 use App\Services\CulturalMapGroup;
 use App\Services\LandmarkCardImages;
 use Illuminate\Http\Request;
@@ -161,6 +162,7 @@ class LandmarkController extends Controller
             'heading'         => 'required|numeric',
             'floor'           => 'required_if:source,guidance_points|nullable|integer|min:-32768|max:32767',
             'source'          => 'sometimes|string|in:auto,guidance_points',
+            'previous_image_id' => 'exclude_unless:source,guidance_points|sometimes|integer|min:1',
             'scope_geo'       => 'sometimes|array:lat,lng|required_array_keys:lat,lng',
             'scope_geo.lat'   => 'required_with:scope_geo|numeric|between:-90,90',
             'scope_geo.lng'   => 'required_with:scope_geo|numeric|between:-180,180',
@@ -188,7 +190,8 @@ class LandmarkController extends Controller
                 $floor,
                 (float) $fov,
                 (float) $maxDistance,
-                $imageSource === 'guidance_points' ? ($data['scope_geo'] ?? $data['geo']) : null
+                $imageSource === 'guidance_points' ? ($data['scope_geo'] ?? $data['geo']) : null,
+                isset($data['previous_image_id']) ? (int) $data['previous_image_id'] : null
             );
 
             if ($guidancePayload !== null) {
@@ -308,16 +311,16 @@ class LandmarkController extends Controller
         ?int $floor,
         float $requestFov,
         float $maxDistance,
-        ?array $scope
+        ?array $scope,
+        ?int $previousId = null
     ): ?array {
         $normalizedHeading = $this->normalizeAzimuth($heading);
-        $localNorthOffset = (float) config('guidance.local_north_offset_deg', 30.0);
         $points = $scope === null
             ? $this->legacyGuidancePoints($lng, $lat, $floor, $maxDistance)
             : GuidanceAreaPoints::forObserver($lng, $lat, $floor, $scope);
 
         $visiblePoints = [];
-        $halfRequestFov = $requestFov / 2.0;
+        $halfRequestFov = ($scope === null ? $requestFov : min(60.0, $requestFov)) / 2.0;
 
         foreach ($points as $point) {
             $pointLat = (float) $point->latitude;
@@ -392,108 +395,112 @@ class LandmarkController extends Controller
         ];
 
         // Image azimuths describe the camera's facing direction in shrine-local north.
+        $localNorthOffset = $scope === null
+            ? (float) config('guidance.local_north_offset_deg', 30.0)
+            : (float) NavigationOptions::current()['guidance_local_north_offset_deg'];
         $localViewBearing = $this->normalizeAzimuth($normalizedHeading - $localNorthOffset);
+        // Scan in the existing point order. A primary match anywhere outranks
+        // every fallback, even when the fallback belongs to a closer point.
+        $winner = $previous = null;
         foreach ($visiblePoints as $point) {
-            $images = $imagesByPoint->get((int) $point->guidance_point_id, collect());
-            if ($images->isEmpty()) {
-                continue;
-            }
-
-            $pointLat = (float) $point->latitude;
-            $pointLng = (float) $point->longitude;
-            $bearingPointToUser = $this->bearingDegrees($pointLat, $pointLng, $lat, $lng);
-
-            // At the exact point, use the reverse movement direction as a stable
-            // approximation of the approach side.
-            if ($bearingPointToUser === null) {
-                $bearingPointToUser = $this->normalizeAzimuth($normalizedHeading + 180.0);
-            }
-
-            $bestImage = null;
-            $bestImageDiff = null;
-
+            $images = $imagesByPoint->get((int) $point->guidance_point_id, []);
             foreach ($images as $image) {
                 $orientation = $image->view_orientation ?: 'unknown';
                 $imageAzimuth = $image->image_azimuth_deg !== null
                     ? (float) $image->image_azimuth_deg
                     : ($orientationAzimuths[$orientation] ?? null);
-
-                if ($imageAzimuth === null) {
+                if ($imageAzimuth === null || (!$image->image_key && !trim((string) $image->image_url))) {
                     continue;
                 }
 
-                $imageAzimuth = $this->normalizeAzimuth($imageAzimuth);
-                $imageDiff = $this->circularAngleDiff($imageAzimuth, $localViewBearing);
-                $fov = (float) ($image->fov_deg ?? 60.0);
-                if ($imageDiff > $fov / 2.0) {
+                $image->resolved_azimuth_deg = $this->normalizeAzimuth($imageAzimuth);
+                $diff = $this->circularAngleDiff($image->resolved_azimuth_deg, $localViewBearing);
+                $halfFov = (float) ($image->fov_deg ?? 60.0) / 2.0;
+                // Keep explicitly narrow frames and the legacy auto lookup strict.
+                $limit = $scope === null || $halfFov < 30.0 ? $halfFov : 45.0;
+                if ($diff > $limit) {
                     continue;
                 }
-
-                if (
-                    $bestImage === null
-                    || $imageDiff < $bestImageDiff
-                    || ($imageDiff === $bestImageDiff && (int) $image->image_sort_order < (int) $bestImage->image_sort_order)
-                ) {
-                    $bestImage = $image;
-                    $bestImageDiff = $imageDiff;
-                    $bestImage->resolved_azimuth_deg = $imageAzimuth;
+                $tier = $scope !== null && $diff > 30.0 ? 2 : 1;
+                $candidate = compact('point', 'image', 'diff', 'tier');
+                if ($previousId === (int) $image->image_id) {
+                    $previous = $candidate;
+                }
+                if ($winner === null || $tier < $winner['tier']
+                    || ($tier === $winner['tier'] && $point === $winner['point'] && $diff < $winner['diff'])) {
+                    // Images already arrive in sort_order, so equal differences keep the first.
+                    $winner = $candidate;
                 }
             }
-
-            if ($bestImage === null) {
-                continue;
+            if ($winner !== null && $winner['tier'] === 1 && ($previousId === null || $previous !== null)) {
+                break;
             }
-
-            $imageFov = $bestImage->fov_deg !== null ? (float) $bestImage->fov_deg : 60.0;
-            $imageUrl = $bestImage->image_key
-                ? Storage::disk('public')->url($bestImage->image_key)
-                : PublicMediaUrl::from($bestImage->image_url);
-
-            return [
-                'status' => 'OK',
-                'source' => 'guidance_points',
-                'guidance_point_id' => (int) $point->guidance_point_id,
-                'poi_id' => null,
-                'floor' => (int) $point->floor,
-                'area_id' => $point->area_id !== null ? (int) $point->area_id : null,
-                'distance_m' => (float) $point->distance_m,
-                'heading' => $normalizedHeading,
-                'request_fov_deg' => $requestFov,
-                'bearing_to_guidance_deg' => $point->bearing_to_guidance_deg !== null
-                    ? (float) $point->bearing_to_guidance_deg
-                    : null,
-                'point_angle_diff_deg' => (float) $point->point_angle_diff_deg,
-                'bearing_guidance_to_user_deg' => $bearingPointToUser,
-                'local_north_offset_deg' => $localNorthOffset,
-                'local_view_bearing_deg' => $localViewBearing,
-                'selected_orientation' => $bestImage->view_orientation ?: 'unknown',
-                // Keep the legacy key for clients/logs, but it now explicitly means
-                // the image-vs-local-view difference, not point FOV eligibility.
-                'angle_diff_deg' => (float) $bestImageDiff,
-                'image_angle_diff_deg' => (float) $bestImageDiff,
-                'imageMatched' => true,
-                'location' => [
-                    'lat' => $pointLat,
-                    'lng' => $pointLng,
-                ],
-                'content' => [
-                    'title' => $point->title,
-                    'description' => $point->description,
-                ],
-                'image' => [
-                    'id' => (int) $bestImage->image_id,
-                    'url' => $imageUrl,
-                    'path' => $bestImage->image_key,
-                    'orientation' => $bestImage->view_orientation ?: 'unknown',
-                    'azimuth_deg' => (float) $bestImage->resolved_azimuth_deg,
-                    'fov_deg' => $imageFov,
-                    'caption' => $bestImage->caption,
-                    'attrs' => $bestImage->attrs ? json_decode($bestImage->attrs, true) : [],
-                ],
-            ];
         }
 
-        return null;
+        if ($winner === null) {
+            return null;
+        }
+        // The hint cannot reintroduce a point outside the current area, floor or cone.
+        // Only retain within the winning tier, when gains are below both margins.
+        if ($previous !== null && $previous['tier'] === $winner['tier']
+            && $previous['point']->distance_m - $winner['point']->distance_m < 5.0
+            && $previous['diff'] - $winner['diff'] < 10.0) {
+            $winner = $previous;
+        }
+
+        ['point' => $point, 'image' => $bestImage, 'diff' => $bestImageDiff] = $winner;
+        $pointLat = (float) $point->latitude;
+        $pointLng = (float) $point->longitude;
+        $bearingPointToUser = $this->bearingDegrees($pointLat, $pointLng, $lat, $lng)
+            ?? $this->normalizeAzimuth($normalizedHeading + 180.0);
+
+        $imageFov = $bestImage->fov_deg !== null ? (float) $bestImage->fov_deg : 60.0;
+        $imageUrl = $bestImage->image_key
+            ? Storage::disk('public')->url($bestImage->image_key)
+            : PublicMediaUrl::from($bestImage->image_url);
+
+        return [
+            'status' => 'OK',
+            'source' => 'guidance_points',
+            'guidance_point_id' => (int) $point->guidance_point_id,
+            'poi_id' => null,
+            'floor' => (int) $point->floor,
+            'area_id' => $point->area_id !== null ? (int) $point->area_id : null,
+            'distance_m' => (float) $point->distance_m,
+            'heading' => $normalizedHeading,
+            'request_fov_deg' => $requestFov,
+            'bearing_to_guidance_deg' => $point->bearing_to_guidance_deg !== null
+                ? (float) $point->bearing_to_guidance_deg
+                : null,
+            'point_angle_diff_deg' => (float) $point->point_angle_diff_deg,
+            'bearing_guidance_to_user_deg' => $bearingPointToUser,
+            'local_north_offset_deg' => $localNorthOffset,
+            'local_view_bearing_deg' => $localViewBearing,
+            'selected_orientation' => $bestImage->view_orientation ?: 'unknown',
+            // Keep the legacy key for clients/logs, but it now explicitly means
+            // the image-vs-local-view difference, not point FOV eligibility.
+            'angle_diff_deg' => (float) $bestImageDiff,
+            'image_angle_diff_deg' => (float) $bestImageDiff,
+            'imageMatched' => true,
+            'location' => [
+                'lat' => $pointLat,
+                'lng' => $pointLng,
+            ],
+            'content' => [
+                'title' => $point->title,
+                'description' => $point->description,
+            ],
+            'image' => [
+                'id' => (int) $bestImage->image_id,
+                'url' => $imageUrl,
+                'path' => $bestImage->image_key,
+                'orientation' => $bestImage->view_orientation ?: 'unknown',
+                'azimuth_deg' => (float) $bestImage->resolved_azimuth_deg,
+                'fov_deg' => $imageFov,
+                'caption' => $bestImage->caption,
+                'attrs' => $bestImage->attrs ? json_decode($bestImage->attrs, true) : [],
+            ],
+        ];
     }
 
     private function normalizeAzimuth(float $degrees): float

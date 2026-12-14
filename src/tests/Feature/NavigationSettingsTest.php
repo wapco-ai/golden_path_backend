@@ -112,7 +112,8 @@ class NavigationSettingsTest extends TestCase
             ->assertJsonPath('capabilities.floors.guidance', [0, -1])
             ->assertJsonPath('capabilities.floors.culture', [2, 0, -1]);
         $options = $response->json('options');
-        $this->assertCount(19, $options);
+        $this->assertCount(20, $options);
+        $this->assertSame(49, $options['guidance_local_north_offset_deg']);
         $options['max_alternatives'] = 0;
         $update = $this->payload() + ['options_version' => 1, 'options' => $options];
         $this->putJson('/api/v1/admin/navigation-settings', $update, $this->auth())
@@ -127,10 +128,29 @@ class NavigationSettingsTest extends TestCase
         $this->assertArrayNotHasKey('_options', $public->json('policy'));
     }
 
+    public function test_guidance_rotation_survives_an_older_v1_editor(): void
+    {
+        $url = '/api/v1/admin/navigation-settings';
+        $options = $this->getJson($url, $this->auth())->assertOk()->json('options');
+        $options['guidance_local_north_offset_deg'] = -12.25;
+        $update = $this->payload() + ['options_version' => 1, 'options' => $options];
+        $this->putJson($url, $update, $this->auth())->assertOk()
+            ->assertJsonPath('options.guidance_local_north_offset_deg', -12.25);
+        unset($update['options']['guidance_local_north_offset_deg']);
+        $update['version'] = 2;
+        $update['options']['max_alternatives'] = 1;
+        $this->putJson($url, $update, $this->auth())->assertOk()
+            ->assertJsonPath('options.max_alternatives', 1)
+            ->assertJsonPath('options.guidance_local_north_offset_deg', -12.25);
+        $this->assertSame(-12.25, \App\Services\NavigationOptions::current()['guidance_local_north_offset_deg']);
+    }
+
     public function test_invalid_options_and_conflicting_gps_accuracy_do_not_write(): void
     {
         $options = $this->getJson('/api/v1/navigation-settings')->assertOk()->json('options');
         foreach ([['max_alternatives' => 4], ['max_alternatives' => 1.5], ['guidance_default_radius_m' => 1.111],
+            ['guidance_local_north_offset_deg' => 180.01], ['guidance_local_north_offset_deg' => -181],
+            ['guidance_local_north_offset_deg' => null], ['guidance_local_north_offset_deg' => '49'],
             ['guidance_max_images' => 0], ['unknown' => 1]] as $changes) {
             $this->putJson('/api/v1/admin/navigation-settings', $this->payload() + [
                 'options_version' => 1, 'options' => array_replace($options, $changes),

@@ -27,11 +27,14 @@ final class NavigationOptions
     public static function validated(array $values): array
     {
         $fields = self::schema()['fields'];
-        if (array_diff_key($values, $fields) || array_diff_key($fields, $values)) {
+        // Earlier v1 editors submit all original fields but do not know the offset.
+        $required = $fields;
+        unset($required['guidance_local_north_offset_deg']);
+        if (array_diff_key($values, $fields) || array_diff_key($required, $values)) {
             throw ValidationException::withMessages(['options' => 'Incomplete or unknown navigation options.']);
         }
-        foreach ($fields as $key => $rule) {
-            $value = $values[$key];
+        foreach ($values as $key => $value) {
+            $rule = $fields[$key];
             if ((!is_int($value) && !is_float($value)) || !is_finite($value)
                 || $value < $rule['min'] || $value > $rule['max']
                 || ($rule['integer'] && floor($value) != $value)
