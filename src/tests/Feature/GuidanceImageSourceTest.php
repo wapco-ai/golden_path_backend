@@ -20,8 +20,14 @@ class GuidanceImageSourceTest extends TestCase
         config(['guidance.local_north_offset_deg' => 30.0]);
     }
 
-    private function points(array $rows): void
+    private function points(array $rows, ?float $offset = 30): void
     {
+        $settings = Mockery::mock(Builder::class);
+        $settings->shouldReceive('where')->with('singleton', true)->andReturnSelf();
+        $settings->shouldReceive('value')->with('navigation_policy')->andReturn(
+            $offset === null ? '{}' : json_encode(['_options' => ['guidance_local_north_offset_deg' => $offset]])
+        );
+        DB::shouldReceive('table')->with('routing_timing_settings')->andReturn($settings);
         DB::shouldReceive('select')->once()->andReturn($rows);
     }
 
@@ -125,6 +131,92 @@ class GuidanceImageSourceTest extends TestCase
             ->assertJsonPath('local_north_offset_deg', 30)
             ->assertJsonPath('imageMatched', true)
             ->assertJsonPath('poi_id', null);
+    }
+
+    public function test_point_487_south_is_229_true_by_default_without_rewriting_image_metadata(): void
+    {
+        $this->points([$this->point(487, self::LAT, self::LNG, 0)], null);
+        $this->images([$this->image(1443, 487, 'south', 180)]);
+        $this->storageUrl();
+        $this->getJson($this->url(['heading' => 229]))->assertOk()
+            ->assertJsonPath('image.id', 1443)->assertJsonPath('image.azimuth_deg', 180)
+            ->assertJsonPath('heading', 229)->assertJsonPath('local_north_offset_deg', 49)
+            ->assertJsonPath('image_angle_diff_deg', 0);
+    }
+
+    public static function imageLimits(): array
+    {
+        return [
+            [0, 60, true], [29.99, 60, true], [30, 60, true], [30.01, 60, true],
+            [44.99, 60, true], [45, 60, true], [45.01, 60, false],
+            [90, 60, false], [180, 60, false], [45.01, 120, false],
+            [20, 40, true], [20.01, 40, false],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('imageLimits')]
+    public function test_image_acceptance_at_north(float $diff, float $fov, bool $accepted): void
+    {
+        $this->points([$this->point(21, self::LAT, self::LNG, 0)], null);
+        $this->images([$this->image(47, 21, 'north', 0, 1, $fov)]);
+        if ($accepted) $this->storageUrl();
+        $result = $this->getJson($this->url(['heading' => 49 - $diff]))->assertOk();
+        $result->assertJsonPath('status', $accepted ? 'OK' : 'NO_MATCH')
+            ->assertJsonPath('image.id', $accepted ? 47 : null);
+        if ($accepted) $this->assertEqualsWithDelta($diff, $result->json('image_angle_diff_deg'), 1e-8);
+    }
+
+    public function test_wide_image_fallback_does_not_expand_the_observer_cone(): void
+    {
+        $this->points([$this->point(21, self::LAT + 0.0003, self::LNG, 33)], null);
+        DB::shouldReceive('table')->with('guidance_point_images as gpi')->never();
+        $this->getJson($this->url(['heading' => 30.01, 'fov' => 90]))
+            ->assertOk()->assertJsonPath('status', 'NO_MATCH');
+    }
+
+    public static function selectionCases(): array
+    {
+        // Heading 0 and offset 30 put local forward at 330 degrees.
+        return [
+            'primary anywhere beats nearer fallback' => [10, 0, 40, 41, 42],
+            'far twenty beats near forty' => [10, 350, 40, 41, 42],
+            'just under five metres retains prior' => [330, 330, 34.99, 42, 42],
+            'just under ten degrees retains prior' => [330, 339.99, 32, 42, 42],
+            'existing distance priority within primary' => [0, 330, 40, null, 41],
+            'exactly 45 wraps across north' => [15, 180, 40, null, 41],
+            'over 45 drops even prior image' => [15.01, 180, 40, 41, null],
+            'minor distance change retains prior' => [330, 335, 32, 42, 42],
+            'five metres wins' => [330, 335, 35, 42, 41],
+            'ten degrees wins' => [330, 340, 32, 42, 41],
+            'previous outside current scope' => [330, 330, 32, 999, 41],
+            'fallback stays stable' => [10, 11, 32, 42, 42],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('selectionCases')]
+    public function test_guidance_tiers_and_previous_image(
+        float $first, float $second, float $distance, ?int $previous, ?int $expected
+    ): void {
+        $this->points([
+            $this->point(13, self::LAT + 0.0003, self::LNG, 30),
+            $this->point(14, self::LAT + 0.0004, self::LNG, $distance),
+        ]);
+        $this->images([$this->image(41, 13, 'north', $first), $this->image(42, 14, 'north', $second)]);
+        if ($expected !== null) $this->storageUrl();
+        $response = $this->getJson($this->url(['previous_image_id' => $previous]))->assertOk();
+        if ($expected === null) {
+            $response->assertJsonPath('status', 'NO_MATCH')->assertJsonPath('image', null);
+        } else {
+            $response->assertJsonPath('image.id', $expected)->assertJsonPath('image.fov_deg', 60);
+        }
+    }
+
+    public function test_previous_point_behind_user_is_ineligible(): void
+    {
+        $this->points([$this->point(13, self::LAT - 0.0001, self::LNG, 10)]);
+        DB::shouldReceive('table')->with('guidance_point_images as gpi')->never();
+        $this->getJson($this->url(['previous_image_id' => 41]))->assertOk()
+            ->assertJsonPath('status', 'NO_MATCH');
     }
 
     public function test_rounded_route_endpoint_remains_eligible_as_coincident(): void
