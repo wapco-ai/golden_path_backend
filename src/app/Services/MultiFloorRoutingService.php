@@ -26,6 +26,10 @@ class MultiFloorRoutingService
     public function route(string $gender, string $mode, int $originFloor, int $destinationFloor, array $origin, array $destination, string $lang, int $alternatives, bool $allowNearbyDestination = false, ?string $destinationName = null): array
     {
         return DB::transaction(function () use ($gender, $mode, $originFloor, $destinationFloor, $origin, $destination, $lang, $alternatives, $allowNearbyDestination, $destinationName) {
+            // Only the route transaction. Leave nested transactions owned by other callers alone.
+            if (DB::transactionLevel() === 1) {
+                DB::statement('SET LOCAL jit = off');
+            }
             $endpointArguments = 'now(), ?::gender_enum, ?::text, ?::smallint, ?::smallint,
                 ST_Transform(ST_SetSRID(ST_MakePoint(?::float8,?::float8),4326),32640),
                 ST_Transform(ST_SetSRID(ST_MakePoint(?::float8,?::float8),4326),32640)';
@@ -88,12 +92,26 @@ class MultiFloorRoutingService
                     AND a.attrs #>> '{access_policy,public_access}'='false'
                     AND ST_Contains(a.geom, ST_Transform(ST_SetSRID(ST_MakePoint(?::float8,?::float8),4326),32640))
             )", [$originFloor, $origin['lon'], $origin['lat']]);
+            // A missing result means use the original dispatch (including special surfaces).
+            // A row with a null ID means the existing point test rejected that endpoint.
+            $schema = '';
+            $skipExact = $skipNearbyDestination = $privateOrigin;
+            if (!$explicitDoor && !$privateOrigin && DB::transactionLevel() === 1) {
+                $areas = DB::selectOne("SELECT * FROM gp_a123.prepare($endpointArguments)", $bindings);
+                if ($areas !== null) {
+                    $schema = 'gp_a123.';
+                    $skipNearbyDestination = $areas->origin_id === null;
+                    $skipExact = $skipNearbyDestination || $areas->destination_id === null;
+                    $endpointArguments = "?::bigint, ?::bigint, $endpointArguments";
+                    array_unshift($bindings, $areas->origin_id, $areas->destination_id);
+                }
+            }
             $exactArguments = $explicitDoor ? "$endpointArguments, ?::int, ?::bigint, ?::bigint" : "$endpointArguments, ?::int";
             $exactBindings = [...$bindings, $alternatives + 1];
             if ($explicitDoor) {
                 array_push($exactBindings, $originNode, $destinationNode);
             }
-            $rows = $privateOrigin ? [] : $this->selectEdges("fn_route_multifloor_edges($exactArguments)", $exactBindings);
+            $rows = $skipExact ? [] : $this->selectEdges("{$schema}fn_route_multifloor_edges($exactArguments)", $exactBindings);
             if (!$rows && $allowNearbyDestination) {
                 $nearbyArguments = $endpointArguments;
                 $nearbyBindings = $bindings;
@@ -101,10 +119,10 @@ class MultiFloorRoutingService
                     $nearbyArguments .= ', ?::int';
                     $nearbyBindings[] = $alternatives + 1;
                 }
-                $nearbyRows = $privateOrigin ? [] : $this->selectEdges("fn_route_nearby_edges($nearbyArguments)", $nearbyBindings);
+                $nearbyRows = $skipNearbyDestination ? [] : $this->selectEdges("{$schema}fn_route_nearby_edges($nearbyArguments)", $nearbyBindings);
                 $nearbyOrigin = !$nearbyRows;
                 if ($nearbyOrigin) {
-                    $nearbyRows = $this->selectEdges("fn_route_nearby_origin_edges($nearbyArguments)", $nearbyBindings);
+                    $nearbyRows = $this->selectEdges("{$schema}fn_route_nearby_origin_edges($nearbyArguments)", $nearbyBindings);
                 }
                 if ($nearbyRows) {
                     $nearbyDestination = !$nearbyOrigin || $nearbyRows[0]->nearby_destination;

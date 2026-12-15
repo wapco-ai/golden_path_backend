@@ -317,6 +317,7 @@ Route::prefix('v1')->group(function () {
 });
 
 Route::prefix('v1/routing')->group(function () {
+    Route::get('/start-access', [\App\Http\Controllers\StartAccessController::class, '__invoke']);
     Route::post('/route', [RoutingController::class, 'route']);
 });
 
