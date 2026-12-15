@@ -53,6 +53,12 @@ class SameFloorStairRouteOutputTest extends TestCase
         }
 
         DB::shouldReceive('transaction')->once()->andReturnUsing(fn ($callback) => $callback());
+        DB::shouldReceive('transactionLevel')->twice()->andReturn(1);
+        DB::shouldReceive('statement')->once()->with('SET LOCAL jit = off')->andReturn(true);
+        // Special surfaces keep the original dispatch for stair output.
+        DB::shouldReceive('selectOne')->once()
+            ->withArgs(fn ($sql) => str_contains($sql, 'gp_a123.prepare('))
+            ->andReturn(null);
         DB::shouldReceive('select')->once()->withArgs(fn ($sql) => str_contains($sql, "stair.attrs->>'edge_type' = 'same_floor_stair'"))
             ->andReturn($edges);
         DB::shouldReceive('selectOne')->once()->andReturn((object) ['data' => json_encode([
