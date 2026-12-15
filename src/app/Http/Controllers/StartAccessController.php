@@ -42,7 +42,9 @@ SELECT COALESCE(
       AND (b.floor IS NULL OR b.floor=c.level) AND b.restrict_type='close'
       AND (b.valid_from IS NULL OR b.valid_from<=now()) AND (b.valid_to IS NULL OR b.valid_to>now())
       AND ST_Intersects(b.geom,CASE WHEN ST_Equals(c.a,c.b) THEN c.a ELSE c.path END))
-    AND NOT EXISTS (SELECT FROM surfaces v WHERE NOT v.is_allowed
+    -- fn_allowed_areas omits some restricted areas, including opposite-gender rooms.
+    AND NOT EXISTS (SELECT FROM areas v WHERE v.floor=c.level AND v.geom && c.path
+      AND NOT EXISTS (SELECT FROM surfaces a WHERE a.id=v.id AND a.is_allowed)
       AND ST_Intersects(v.geom,CASE WHEN ST_Equals(c.a,c.b) THEN c.a ELSE c.path END))
     AND CASE WHEN c.src=c.dst THEN fn_route_line_valid_inside_area(c.src,c.path)
       ELSE EXISTS (

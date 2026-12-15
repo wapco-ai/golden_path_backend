@@ -56,6 +56,8 @@ END $install$;
 CREATE FUNCTION gp_a123.prepare(t timestamptz,g gender_enum,m text,ofl smallint,dfl smallint,o geometry,d geometry)
 RETURNS TABLE(origin_id bigint,destination_id bigint) LANGUAGE plpgsql AS $$
 BEGIN
+ -- Some installations lack the optional surface cache. Do not plan its lookup there.
+ IF to_regclass('routing_geometry_cache.surface') IS NULL THEN RETURN; END IF;
  IF EXISTS (SELECT 1 FROM gp_a123.sources s LEFT JOIN pg_proc p ON p.oid=s.id
    WHERE p.oid IS NULL OR md5(pg_get_functiondef(p.oid)) IS DISTINCT FROM s.digest)
  OR EXISTS (SELECT 1 FROM routing_geometry_cache.surface s
