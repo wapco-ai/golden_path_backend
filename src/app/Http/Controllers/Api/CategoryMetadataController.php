@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Services\CulturalMapGroup;
+use App\Services\PublicMediaUrl;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -300,11 +301,46 @@ class CategoryMetadataController extends Controller
                     if (!is_array($m)) {
                         continue;
                     }
-                    $data = $m['data'] ?? null;
-                    $mime = $m['mime'] ?? null;
+                    $mime = strtolower((string) ($m['mime'] ?? ''));
+                    $type = strtolower((string) ($m['type'] ?? ''));
 
-                    if ($data && $mime) {
-                        $url = 'data:' . $mime . ';base64,' . $data;
+                    if ($mime !== '' && !str_starts_with($mime, 'image/')) {
+                        continue;
+                    }
+
+                    if ($type !== '' && $type !== 'image' && !str_starts_with($type, 'image/')) {
+                        continue;
+                    }
+
+                    $path = $m['path'] ?? null;
+                    $source = $m['url'] ?? $m['src'] ?? $path;
+
+                    $url = PublicMediaUrl::from(
+                        is_string($source) ? $source : null,
+                        is_string($path) ? $path : null
+                    );
+
+                    if (empty($url) && !empty($m['data']) && str_starts_with($mime, 'image/')) {
+                        $url = str_starts_with($m['data'], 'data:image/')
+                            ? $m['data']
+                            : 'data:' . $mime . ';base64,' . $m['data'];
+                    }
+
+                    if (empty($url)) {
+                        continue;
+                    }
+
+                    if (str_starts_with($url, '/') && !str_starts_with($url, '//')) {
+                        $url = $request->getSchemeAndHttpHost() . $url;
+                    }
+
+                    if (!preg_match('~^(https?://|data:image/)~i', $url)) {
+                        continue;
+                    }
+
+                    if (!empty($m['isPrimary'])) {
+                        array_unshift($byPoi[$pid]['img'], $url);
+                    } else {
                         $byPoi[$pid]['img'][] = $url;
                     }
                 }
