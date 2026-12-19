@@ -43,6 +43,24 @@ class MultiFloorConnectorTest extends TestCase
         DB::statement('REFRESH MATERIALIZED VIEW mv_area_door_stats');
     }
 
+    public function test_walkable_snapshot_checks_live_access_and_direction(): void
+    {
+        $other = DB::scalar('INSERT INTO areas(geom,area_type,floor) SELECT geom,area_type,floor FROM areas WHERE id=? RETURNING id', [$this->areas[0]]);
+        $access = DB::table('door_access_points')->where('id', $this->accessPoints[0]);
+        $door = DB::table('doors')->where('id', $access->value('door_id'));
+        $door->update(['to_area' => $other, 'bidirectional' => false, 'is_open' => true]);
+        $access->update(['to_area' => $other]);
+        DB::statement('REFRESH MATERIALIZED VIEW mv_area_door_stats');
+        $url = '/api/v1/routing/walkable-areas?floor=0&gender=both&mode=walk&snapshot=test';
+        $this->getJson($url)->assertOk()->assertJsonCount(2, 'areas')->assertJsonCount(1, 'doors')
+            ->assertJsonPath('doors.0.accessId', $this->accessPoints[0])
+            ->assertJsonPath('doors.0.fromAreaId', $this->areas[0])
+            ->assertJsonPath('doors.0.toAreaId', $other)
+            ->assertJsonPath('doors.0.bidirectional', false);
+        $door->update(['is_open' => false]);
+        $this->getJson($url)->assertOk()->assertJsonCount(0, 'doors');
+    }
+
     protected function tearDown(): void
     {
         if (isset($this->point)) DB::rollBack();

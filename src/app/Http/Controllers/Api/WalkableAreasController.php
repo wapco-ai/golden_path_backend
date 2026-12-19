@@ -35,21 +35,44 @@ class WalkableAreasController extends Controller
                 FROM areas z WHERE z.floor = ?
                   AND NOT EXISTS (SELECT 1 FROM allowed a WHERE a.id=z.id)
             ), legal AS (
-                SELECT ST_CollectionExtract(
+                SELECT a.id, ST_CollectionExtract(
                     CASE WHEN e.geom IS NULL THEN a.geom
                     ELSE ST_Difference(a.geom, e.geom) END, 3) AS geom
                 FROM areas a JOIN allowed p ON p.id=a.id CROSS JOIN excluded e
                 WHERE a.floor = ?
             )
-            SELECT ST_AsGeoJSON(ST_Transform(geom, 4326), 9) AS geometry
+            SELECT 'area' AS kind, (ST_AsGeoJSON(ST_Transform(geom, 4326), 9)::jsonb
+                || jsonb_build_object('areaId', id)) AS payload
             FROM legal WHERE NOT ST_IsEmpty(geom)
-            SQL, [$data['gender'], $data['mode'], $floor, $floor, $floor]);
+            UNION ALL
+            SELECT 'door', jsonb_build_object(
+                'doorId', d.id, 'accessId', p.id, 'floor', d.floor,
+                'fromAreaId', d.from_area, 'toAreaId', d.to_area,
+                'bidirectional', d.bidirectional,
+                'point', ST_AsGeoJSON(ST_Transform(p.geom, 4326), 9)::jsonb->'coordinates'
+            )
+            FROM fn_allowed_doors(now(), CAST(? AS gender_enum), ?, CAST(? AS smallint)) d
+            JOIN door_access_points p ON p.door_id=d.id AND p.floor=d.floor
+                AND p.from_area=d.from_area AND p.to_area=d.to_area
+            JOIN legal src ON src.id=d.from_area
+            JOIN legal dst ON dst.id=d.to_area
+            WHERE d.is_allowed AND d.is_open AND p.needs_review IS FALSE
+              AND d.from_area <> d.to_area
+              AND ST_DWithin(src.geom, p.geom, 0.75) AND ST_DWithin(dst.geom, p.geom, 0.75)
+            SQL, [$data['gender'], $data['mode'], $floor, $floor, $floor,
+                $data['gender'], $data['mode'], $floor]);
+
+        $snapshot = ['area' => [], 'door' => []];
+        foreach ($rows as $row) {
+            $snapshot[$row->kind][] = json_decode($row->payload, true, 512, JSON_THROW_ON_ERROR);
+        }
 
         return response()->json([
             'floor' => $floor,
             'gender' => $data['gender'],
             'snapshot' => $data['snapshot'],
-            'areas' => array_map(static fn ($row) => json_decode($row->geometry, true, 512, JSON_THROW_ON_ERROR), $rows),
+            'areas' => $snapshot['area'],
+            'doors' => $snapshot['door'],
         ])->header('Cache-Control', 'private, no-store');
     }
 }
