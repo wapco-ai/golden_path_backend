@@ -231,8 +231,8 @@ class MultiFloorRoutingService
 
     private function assemble(array $edges, string $mode, string $lang): array
     {
-        $segments = []; $walk = []; $steps = []; $sahns = [];
-        $flush = function () use (&$walk, &$segments, &$steps, &$sahns, $mode, $lang) {
+        $segments = []; $walk = []; $steps = []; $sahns = []; $doorPassages = null;
+        $flush = function () use (&$walk, &$segments, &$steps, &$sahns, &$doorPassages, $mode, $lang) {
             if (!$walk) return;
             $coordinates = []; $pathEdges = []; $stairSteps = [];
             $distance = array_sum(array_column($walk, 'distance_m'));
@@ -256,6 +256,12 @@ class MultiFloorRoutingService
                 [json_encode($geom),$floor,$mode,$lang,json_encode($pathEdges)]);
             $built = json_decode($row->data, true);
             $segmentId = count($segments);
+            if ($mode === 'walk' && isset($built['doorPassages'])) {
+                $doorPassages ??= [];
+                foreach ($built['doorPassages'] as $passage) {
+                    $doorPassages[] = [...$passage, 'floor' => $floor, 'segmentId' => $segmentId];
+                }
+            }
             $duration = array_sum(array_column($walk, 'duration_s'));
             $builtSteps = array_merge($built['steps'] ?? [], $stairSteps);
             if ($stairSteps) {
@@ -321,7 +327,8 @@ class MultiFloorRoutingService
             'duration_s'=>$duration,
             'steps'=>$steps,'sahns'=>$sahns,'segments'=>$segments,'multifloor'=>$multifloor,
             'geo'=>['type'=>'Feature','geometry'=>['type'=>$multifloor ? 'MultiLineString' : 'LineString','coordinates'=>$multifloor ? $lines : ($lines[0] ?? [])],
-                'properties'=>['segments'=>$segments,'multifloor'=>$multifloor,'distanceMeters'=>$distance,'durationSeconds'=>$duration]]];
+                'properties'=>['segments'=>$segments,'multifloor'=>$multifloor,'distanceMeters'=>$distance,'durationSeconds'=>$duration,
+                    ...($doorPassages === null ? [] : ['doorPassages' => $doorPassages])]]];
     }
 
     private function floorChangeInstruction(string $lang, string $title, int $toFloor): string

@@ -352,6 +352,17 @@ class MultiFloorConnectorTest extends TestCase
         $r=$service->route('both','walk',0,0,$this->point,(array)$destination,'fa',0);
         $this->assertSame('OK',$r['status']);
         $this->assertNotEmpty(array_filter($r['steps'],fn($s)=>$s['type']==='stepPassDoor'));
+        $nearDoor = DB::selectOne('SELECT ST_X(g) lon, ST_Y(g) lat FROM (SELECT ST_Transform(ST_SetSRID(ST_MakePoint(500018,4000005),32640),4326) g) p');
+        $short = $service->route('both', 'walk', 0, 0, (array)$nearDoor, (array)$destination, 'fa', 0);
+        $this->assertSame('OK', $short['status']);
+        $this->assertEmpty(array_filter($short['steps'], fn ($s) => $s['type'] === 'stepPassDoor'));
+        $passages = $short['geo']['properties']['doorPassages'];
+        $this->assertCount(1, $passages);
+        $this->assertSame($door, $passages[0]['doorId']);
+        $this->assertSame($this->areas[0], $passages[0]['fromAreaId']);
+        $this->assertSame($next, $passages[0]['toAreaId']);
+        $this->assertSame(0, $passages[0]['segmentId']);
+        $this->assertSame(0, $passages[0]['floor']);
         $this->assertSame('NO_PATH',$service->route('both','walk',0,0,(array)$destination,$this->point,'fa',0)['status']);
         DB::table('doors')->where('id',$door)->update(['is_open'=>false]);
         $this->assertSame('NO_PATH',$service->route('both','walk',0,0,$this->point,(array)$destination,'fa',0)['status']);
