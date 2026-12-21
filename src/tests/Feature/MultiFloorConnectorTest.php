@@ -61,6 +61,66 @@ class MultiFloorConnectorTest extends TestCase
         $this->getJson($url)->assertOk()->assertJsonCount(0, 'doors');
     }
 
+    public function test_walk_shortens_only_the_visible_part_of_a_shared_access_detour(): void
+    {
+        $fixture = json_decode(file_get_contents(__DIR__.'/../Fixtures/dar-walk.json'), true);
+        $area = $this->areas[0];
+        DB::update('UPDATE areas SET geom=ST_Multi(ST_Transform(ST_GeomFromGeoJSON(?),32640)) WHERE id=?',
+            [json_encode($fixture['area']), $area]);
+        $other = DB::scalar("INSERT INTO areas(geom,area_type,floor)
+            SELECT ST_Translate(geom,200,0),area_type,floor FROM areas WHERE id=? RETURNING id", [$area]);
+        DB::table('door_access_points')->where('id',$this->accessPoints[0])->update(['to_area'=>$other]);
+        DB::statement('REFRESH MATERIALIZED VIEW mv_area_door_stats');
+        $edges = [];
+        foreach (['incoming'=>19.14524631,'outgoing'=>65.81846154] as $key=>$length) {
+            $i = count($edges);
+            $edges[] = (object) [
+                'from_node'=>$i+1, 'to_node'=>$i+2, 'path_id'=>1, 'from_floor'=>0, 'to_floor'=>0,
+                'walk_area'=>$area, 'clearance_m'=>0.1, 'distance_m'=>$length, 'duration_s'=>$length/1.2,
+                'geometry_json'=>json_encode(['type'=>'LineString','coordinates'=>$fixture[$key]]),
+                'to_point'=>json_encode(['type'=>'Point','coordinates'=>end($fixture[$key])]),
+            ];
+        }
+        $optimizer = new \App\Services\WalkingEdgeShortcuts();
+        $result = $optimizer->apply($edges, 'male');
+        $this->assertCount(1, $result);
+        $line = json_decode($result[0]->geometry_json, true)['coordinates'];
+        $this->assertSame([...array_slice($fixture['incoming'],0,3), ...array_slice($fixture['outgoing'],2)], $line);
+        $this->assertEqualsWithDelta(84.008, $result[0]->distance_m, .001);
+        $this->assertEqualsWithDelta(84.008/1.2, $result[0]->duration_s, .001);
+        $this->assertSame(3, $result[0]->to_node);
+
+        $reverse = [];
+        foreach (array_reverse($edges) as $original) {
+            $edge = clone $original;
+            $edge->from_node = $original->to_node;
+            $edge->to_node = $original->from_node;
+            $coords = array_reverse(json_decode($original->geometry_json, true)['coordinates']);
+            $edge->geometry_json = json_encode(['type'=>'LineString','coordinates'=>$coords]);
+            $edge->to_point = json_encode(['type'=>'Point','coordinates'=>end($coords)]);
+            $reverse[] = $edge;
+        }
+        $back = $optimizer->apply($reverse, 'male');
+        $this->assertCount(1, $back);
+        $this->assertSame(array_reverse($line), json_decode($back[0]->geometry_json, true)['coordinates']);
+        $this->assertEqualsWithDelta($result[0]->distance_m, $back[0]->distance_m, .001);
+
+        // Distinct alternatives and genuine transitions must not be combined.
+        $edges[1]->clearance_m = 5;
+        $this->assertSame($edges, $optimizer->apply($edges, 'male'));
+        $edges[1]->clearance_m = 0.1;
+        $edges[1]->path_id = 2;
+        $this->assertSame($edges, $optimizer->apply($edges, 'male'));
+        $edges[1]->path_id = 1;
+        $edges[1]->walk_area = null;
+        $this->assertSame($edges, $optimizer->apply($edges, 'male'));
+        $edges[1]->walk_area = $area;
+        // A private overlap blocks every chord across the junction.
+        DB::insert("INSERT INTO areas(geom,area_type,floor,is_closed)
+            SELECT geom,area_type,floor,true FROM areas WHERE id=?", [$area]);
+        $this->assertSame($edges, $optimizer->apply($edges, 'male'));
+    }
+
     protected function tearDown(): void
     {
         if (isset($this->point)) DB::rollBack();
