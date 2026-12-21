@@ -38,7 +38,7 @@ class MultiFloorRoutingService
             if (isset($destination['approachAreaId'])) {
                 $bindings = $this->approachBindings($gender, $mode, $originFloor, $destinationFloor, $origin,
                     [$destination['approachAreaId']], $destination['accessId']);
-                $rows = isset($destination['localEntrance']) ? [$destination['localEntrance']] : $this->selectEdges(self::APPROACH_EDGES, $bindings);
+                $rows = isset($destination['localEntrance']) ? [$destination['localEntrance']] : $this->selectEdges($mode, $gender, self::APPROACH_EDGES, $bindings);
                 if (!$rows) {
                     $rows = app(PublicEntranceApproach::class)->find($origin, $originFloor, $destinationFloor,
                         [$destination['approachAreaId']], $destination['accessId'], $mode, $gender);
@@ -66,7 +66,7 @@ class MultiFloorRoutingService
                 return $route;
             }
             if (isset($destination['privateAreaId'])) {
-                $rows = $this->selectEdges(
+                $rows = $this->selectEdges($mode, $gender,
                     "fn_route_private_area_edges(now(), ?::gender_enum, ?::text, ?::smallint, ?::smallint,
                         ST_Transform(ST_SetSRID(ST_MakePoint(?::float8,?::float8),4326),32640), ?::bigint, ?::bigint)",
                     [$gender, $mode, $originFloor, $destinationFloor, $origin['lon'], $origin['lat'], $destination['privateAreaId'], $originNode]
@@ -111,7 +111,7 @@ class MultiFloorRoutingService
             if ($explicitDoor) {
                 array_push($exactBindings, $originNode, $destinationNode);
             }
-            $rows = $skipExact ? [] : $this->selectEdges("{$schema}fn_route_multifloor_edges($exactArguments)", $exactBindings);
+            $rows = $skipExact ? [] : $this->selectEdges($mode, $gender, "{$schema}fn_route_multifloor_edges($exactArguments)", $exactBindings);
             if (!$rows && $allowNearbyDestination) {
                 $nearbyArguments = $endpointArguments;
                 $nearbyBindings = $bindings;
@@ -119,10 +119,10 @@ class MultiFloorRoutingService
                     $nearbyArguments .= ', ?::int';
                     $nearbyBindings[] = $alternatives + 1;
                 }
-                $nearbyRows = $skipNearbyDestination ? [] : $this->selectEdges("{$schema}fn_route_nearby_edges($nearbyArguments)", $nearbyBindings);
+                $nearbyRows = $skipNearbyDestination ? [] : $this->selectEdges($mode, $gender, "{$schema}fn_route_nearby_edges($nearbyArguments)", $nearbyBindings);
                 $nearbyOrigin = !$nearbyRows;
                 if ($nearbyOrigin) {
-                    $nearbyRows = $this->selectEdges("{$schema}fn_route_nearby_origin_edges($nearbyArguments)", $nearbyBindings);
+                    $nearbyRows = $this->selectEdges($mode, $gender, "{$schema}fn_route_nearby_origin_edges($nearbyArguments)", $nearbyBindings);
                 }
                 if ($nearbyRows) {
                     $nearbyDestination = !$nearbyOrigin || $nearbyRows[0]->nearby_destination;
@@ -179,18 +179,29 @@ class MultiFloorRoutingService
         return $route;
     }
 
-    private function selectEdges(string $functionCall, array $bindings): array
+    private function selectEdges(string $mode, string $gender, string $functionCall, array $bindings): array
     {
-        return DB::select("
-            SELECT route_edges.*, stair.src AS stair_lower_node, stair.attrs->>'stair_id' AS stair_id
+        $rows = DB::select("
+            SELECT route_edges.*, stair.src AS stair_lower_node, stair.attrs->>'stair_id' AS stair_id,
+                CASE WHEN n1.area_id=n2.area_id THEN n1.area_id END AS walk_area,
+                leg.attrs->>'clearance_m' AS clearance_m
             FROM $functionCall AS route_edges
             LEFT JOIN routing_edges_static AS stair
                 ON stair.id = route_edges.edge_id
                 AND stair.attrs->>'edge_type' = 'same_floor_stair'
                 AND route_edges.from_node IN (stair.src, stair.dst)
                 AND (route_edges.to_node IN (stair.src, stair.dst) OR route_edges.to_node < -2)
+            LEFT JOIN routing_edges_static leg ON leg.id=route_edges.edge_id
+                AND leg.attrs->>'edge_type'='intra_area' AND leg.door_id IS NULL
+                AND leg.attrs->>'clearance_m' IS NOT NULL AND NOT jsonb_exists(leg.attrs,'one_sided_access_id')
+                AND route_edges.connector_id IS NULL AND route_edges.door_id IS NULL
+                AND leg.floor=route_edges.from_floor AND leg.floor=route_edges.to_floor
+                AND route_edges.from_node IN (leg.src,leg.dst) AND route_edges.to_node IN (leg.src,leg.dst)
+            LEFT JOIN routing_nodes n1 ON n1.id=leg.src AND n1.floor=leg.floor
+            LEFT JOIN routing_nodes n2 ON n2.id=leg.dst AND n2.floor=leg.floor
             ORDER BY route_edges.path_id, route_edges.path_seq
         ", $bindings);
+        return $mode === 'walk' ? (new WalkingEdgeShortcuts())->apply($rows, $gender) : $rows;
     }
 
     private function privateAreaRoute(array $rows, string $mode, string $lang, ?string $destinationName): array
