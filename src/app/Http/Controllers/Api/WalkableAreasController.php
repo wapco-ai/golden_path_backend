@@ -121,7 +121,7 @@ class WalkableAreasController extends Controller
             foreach ($snapshot['door'] as &$grant) {
                 $points[] = [$grant['accessId'], $grant['point']];
                 unset($grant['point']);
-                if (in_array($grant['doorId'], $sensitive, true)) $grant['offline'] = false;
+                if (in_array((int) $grant['doorId'], $sensitive, true)) $grant['offline'] = false;
             }
             unset($grant);
             $layout = json_encode(['areas' => $snapshot['area'], 'points' => $points], JSON_THROW_ON_ERROR);
