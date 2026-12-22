@@ -75,7 +75,7 @@ class MultiFloorConnectorTest extends TestCase
         $door->update(['bidirectional' => true]);
         $this->getJson($conditional)->assertOk()->assertJsonPath('layout', null)
             ->assertJsonPath('doors.0.bidirectional', true)->assertJsonPath('doors.0.offline', true);
-        config(['walking_access.live_only_doors' => [$access->value('door_id')]]);
+        config(['walking_access.live_only_doors' => [$first['doors'][0]['doorId']]]);
         $this->getJson($conditional)->assertOk()->assertJsonPath('layout', null)
             ->assertJsonPath('doors.0.offline', false);
         config(['walking_access.live_only_doors' => [], 'walking_access.offline_seconds' => 0]);
