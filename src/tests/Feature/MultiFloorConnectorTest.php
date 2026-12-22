@@ -56,9 +56,45 @@ class MultiFloorConnectorTest extends TestCase
             ->assertJsonPath('doors.0.accessId', $this->accessPoints[0])
             ->assertJsonPath('doors.0.fromAreaId', $this->areas[0])
             ->assertJsonPath('doors.0.toAreaId', $other)
-            ->assertJsonPath('doors.0.bidirectional', false);
+            ->assertJsonPath('doors.0.bidirectional', false)
+            ->assertJsonMissingPath('doors.0.offline');
+
+        config(['walking_access.offline_seconds' => 10800, 'walking_access.live_only_doors' => []]);
+        $v1 = $url.'&protocol=walk-v1';
+        $first = $this->getJson($v1)->assertOk()->assertJsonPath('doors.0.offline', true)
+            ->assertJsonPath('doors.0.bidirectional', false)->assertJsonMissingPath('doors.0.point')->json();
+        $this->assertSame(10800000, $first['expiresAt'] - $first['issuedAt']);
+        $this->assertSame(hash('sha256', $first['layout']), $first['layoutVersion']);
+        $layout = json_decode($first['layout'], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertCount(2, $layout['areas']);
+        $this->assertSame($this->accessPoints[0], $layout['points'][0][0]);
+        $this->assertCount(2, $layout['points'][0][1]);
+        $conditional = $v1.'&layoutVersion='.$first['layoutVersion'].'&accessVersion='.$first['accessVersion'];
+        $this->getJson($conditional)->assertOk()->assertJsonPath('layout', null)
+            ->assertJsonPath('accessVersion', $first['accessVersion'])->assertJsonPath('doors', null);
+        $door->update(['bidirectional' => true]);
+        $updated = $this->getJson($conditional)->assertOk()->assertJsonPath('layout', null)
+            ->assertJsonPath('doors.0.bidirectional', true)->assertJsonPath('doors.0.offline', true)->json();
+        $conditional = $v1.'&layoutVersion='.$updated['layoutVersion'].'&accessVersion='.$updated['accessVersion'];
+        config(['walking_access.live_only_doors' => [$first['doors'][0]['doorId']]]);
+        $this->getJson($conditional)->assertOk()->assertJsonPath('layout', null)
+            ->assertJsonPath('doors.0.offline', false);
+        config(['walking_access.live_only_doors' => [], 'walking_access.offline_seconds' => 0]);
+        $disabled = $this->getJson($conditional)->assertOk()->json();
+        $this->assertSame($disabled['issuedAt'], $disabled['expiresAt']);
+        config(['walking_access.offline_seconds' => 10800]);
+        $restriction = DB::scalar("INSERT INTO access_time_restrictions(entity_table,entity_id,all_hours,specific_date)
+            VALUES ('doors',?,true,current_date+7) RETURNING id", [$first['doors'][0]['doorId']]);
+        $this->getJson($conditional)->assertOk()->assertJsonPath('doors.0.offline', false);
+        DB::table('access_time_restrictions')->where('id', $restriction)->delete();
+        $this->getJson($conditional)->assertOk()->assertJsonPath('doors', null);
+        DB::insert("INSERT INTO temp_block_areas_live(floor,geom,valid_from,valid_to)
+            SELECT floor, ST_Buffer(geom,1), now()+interval '1 hour', now()+interval '2 hours'
+            FROM door_access_points WHERE id=?", [$this->accessPoints[0]]);
+        $this->getJson($conditional)->assertOk()->assertJsonPath('doors.0.offline', false);
         $door->update(['is_open' => false]);
         $this->getJson($url)->assertOk()->assertJsonCount(0, 'doors');
+        $this->getJson($conditional)->assertOk()->assertJsonCount(0, 'doors');
     }
 
     public function test_walk_shortens_only_the_visible_part_of_a_shared_access_detour(): void
