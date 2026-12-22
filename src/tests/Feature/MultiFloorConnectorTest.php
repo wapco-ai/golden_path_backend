@@ -83,7 +83,7 @@ class MultiFloorConnectorTest extends TestCase
         $this->assertSame($disabled['issuedAt'], $disabled['expiresAt']);
         config(['walking_access.offline_seconds' => 10800]);
         $restriction = DB::scalar("INSERT INTO access_time_restrictions(entity_table,entity_id,all_hours,specific_date)
-            VALUES ('doors',?,true,current_date+7) RETURNING id", [$access->value('door_id')]);
+            VALUES ('doors',?,true,current_date+7) RETURNING id", [$first['doors'][0]['doorId']]);
         $this->getJson($conditional)->assertOk()->assertJsonPath('doors.0.offline', false);
         DB::table('access_time_restrictions')->where('id', $restriction)->delete();
         $this->getJson($conditional)->assertOk()->assertJsonPath('doors', null);
