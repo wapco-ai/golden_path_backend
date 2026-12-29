@@ -97,6 +97,87 @@ class MultiFloorConnectorTest extends TestCase
         $this->getJson($conditional)->assertOk()->assertJsonCount(0, 'doors');
     }
 
+    public function test_walkable_offline_grants_follow_walking_mode_and_horizontal_connections(): void
+    {
+        $other = DB::scalar('INSERT INTO areas(geom,area_type,floor) SELECT geom,area_type,floor FROM areas WHERE id=? RETURNING id', [$this->areas[0]]);
+        $access = DB::table('door_access_points')->where('id', $this->accessPoints[0]);
+        $doorId = (int) $access->value('door_id');
+        $door = DB::table('doors')->where('id', $doorId);
+        $door->update(['to_area' => $other, 'bidirectional' => false, 'is_open' => true]);
+        $access->update(['to_area' => $other]);
+        DB::statement('REFRESH MATERIALIZED VIEW mv_area_door_stats');
+
+        config(['walking_access.offline_seconds' => 10800, 'walking_access.live_only_doors' => []]);
+        $url = '/api/v1/routing/walkable-areas?floor=0&gender=both&mode=walk&snapshot=test&protocol=walk-v1';
+        $grant = function (bool $offline) use ($url): void {
+            $this->getJson($url)->assertOk()->assertJsonCount(1, 'doors')
+                ->assertJsonPath('doors.0.accessId', $this->accessPoints[0])
+                ->assertJsonPath('doors.0.offline', $offline);
+        };
+        $grant(true);
+        foreach ([
+            ['doors', $doorId, '{van}', true],
+            ['areas', $other, '{wheelchair,van}', true],
+            ['doors', $doorId, '{}', true],
+            ['doors', $doorId, '{walk}', false],
+            ['areas', $other, '{walk,wheelchair}', false],
+        ] as [$table, $id, $modes, $offline]) {
+            $restriction = DB::scalar("INSERT INTO admin_restrictions
+                (target_table,target_id,restrict_type,modes,starts_at,ends_at)
+                VALUES (?,?, 'close', ?::text[], now()+interval '1 hour', now()+interval '2 hours')
+                RETURNING id", [$table, $id, $modes]);
+            $grant($offline);
+            DB::table('admin_restrictions')->where('id', $restriction)->delete();
+        }
+        foreach (['{van}' => true, '{walk}' => false] as $modes => $offline) {
+            $restriction = DB::scalar("INSERT INTO admin_restrictions
+                (floor,geom,restrict_type,modes,starts_at,ends_at)
+                SELECT floor, ST_Multi(ST_Buffer(geom,1)), 'close', ?::text[],
+                    now()+interval '1 hour', now()+interval '2 hours'
+                FROM door_access_points WHERE id=? RETURNING id", [$modes, $this->accessPoints[0]]);
+            $grant($offline);
+            DB::table('admin_restrictions')->where('id', $restriction)->delete();
+        }
+        // Default modes include walking; the lease cannot outlive this known restriction.
+        $restriction = DB::scalar("INSERT INTO admin_restrictions
+            (target_table,target_id,starts_at,ends_at)
+            VALUES ('doors',?,now()+interval '1 hour',now()+interval '2 hours')
+            RETURNING id", [$doorId]);
+        $grant(false);
+        DB::table('admin_restrictions')->where('id', $restriction)->delete();
+
+        $door->update(['attrs' => json_encode(['operational' => ['place_function' => 'connection']])]);
+        $grant(true);
+        foreach (['offline_access' => false, 'sensitive' => true, 'public_access' => false] as $key => $value) {
+            $door->update(['attrs' => json_encode([
+                'operational' => ['place_function' => 'connection'],
+                'access_policy' => [$key => $value],
+            ])]);
+            $response = $this->getJson($url)->assertOk()->json();
+            // The live policy may omit a private grant; it must never issue an offline one.
+            $this->assertFalse(collect($response['doors'])->contains(fn ($d) => $d['offline']));
+        }
+        foreach (['stair', 'ramp', 'elevator', 'escalator'] as $kind) {
+            $door->update(['attrs' => json_encode(['operational' => ['place_function' => $kind]])]);
+            $response = $this->getJson($url)->assertOk()->json();
+            $this->assertFalse(collect($response['doors'])->contains(fn ($d) => $d['offline']));
+        }
+        $door->update(['attrs' => json_encode(['operational' => ['place_function' => 'connection']])]);
+        $grant(true);
+
+        // A generic connector is also called "connection", but links distinct floors.
+        $connector = DB::table('routing_connectors')->insertGetId(['kind' => 'connection']);
+        foreach ([0, 1] as $position => $floor) {
+            $stopDoor = DB::table('door_access_points')->where('id', $this->accessPoints[$floor])->value('door_id');
+            DB::table('routing_connector_stops')->insert([
+                'connector_id' => $connector, 'door_id' => $stopDoor, 'access_id' => $this->accessPoints[$floor],
+                'area_id' => $this->areas[$floor], 'floor' => $floor, 'position' => $position, 'travel_seconds' => 30,
+            ]);
+        }
+        $response = $this->getJson($url)->assertOk()->json();
+        $this->assertFalse(collect($response['doors'])->contains(fn ($d) => $d['offline']));
+    }
+
     public function test_walk_shortens_only_the_visible_part_of_a_shared_access_detour(): void
     {
         $fixture = json_decode(file_get_contents(__DIR__.'/../Fixtures/dar-walk.json'), true);

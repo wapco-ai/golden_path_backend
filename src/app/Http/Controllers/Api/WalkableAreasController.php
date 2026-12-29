@@ -37,6 +37,7 @@ class WalkableAreasController extends Controller
                 UNION SELECT target_table::text, target_id FROM admin_restrictions
                     WHERE is_active AND (ends_at IS NULL OR ends_at >= now())
                       AND starts_at <= now() + interval '3 hours'
+                      AND (modes IS NULL OR 'walk'=ANY(modes))
             ), blocks AS MATERIALIZED (
                 SELECT floor, geom FROM temp_block_areas_live
                 WHERE is_active AND (valid_to IS NULL OR valid_to >= now())
@@ -45,6 +46,7 @@ class WalkableAreasController extends Controller
                 SELECT floor, geom FROM admin_restrictions
                 WHERE is_active AND geom IS NOT NULL AND (ends_at IS NULL OR ends_at >= now())
                   AND starts_at <= now() + interval '3 hours'
+                  AND (modes IS NULL OR 'walk'=ANY(modes))
             ), allowed AS MATERIALIZED (
                 SELECT a.id FROM fn_allowed_areas(now(), CAST(? AS gender_enum), ?, CAST(? AS smallint)) a
                 WHERE a.is_allowed
@@ -70,7 +72,11 @@ class WalkableAreasController extends Controller
                 'bidirectional', d.bidirectional,
                 'offline', (
                     door.is_open
-                    AND COALESCE(door.attrs #>> '{operational,place_function}', 'door') = 'door'
+                    -- A horizontal connection is a normal passage, not a vertical connector stop.
+                    AND (COALESCE(door.attrs #>> '{operational,place_function}', 'door') = 'door'
+                        OR (door.attrs #>> '{operational,place_function}' = 'connection' AND NOT EXISTS (
+                            SELECT 1 FROM routing_connector_stops s WHERE s.door_id=d.id
+                        )))
                     AND COALESCE(door.attrs #>> '{access_policy,public_access}', 'true') = 'true'
                     AND COALESCE(door.attrs #>> '{access_policy,offline_access}', 'true') = 'true'
                     AND COALESCE(door.attrs #>> '{access_policy,sensitive}', 'false') = 'false'
