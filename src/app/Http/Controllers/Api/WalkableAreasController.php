@@ -52,14 +52,20 @@ class WalkableAreasController extends Controller
                 WHERE a.is_allowed
                   AND a.attrs #>> '{access_policy,public_access}' IS DISTINCT FROM 'false'
             ), excluded AS MATERIALIZED (
-                SELECT ST_UnaryUnion(ST_Collect(z.geom)) AS geom
+                SELECT z.id
                 FROM areas z WHERE z.floor = ?
                   AND NOT EXISTS (SELECT 1 FROM allowed a WHERE a.id=z.id)
             ), legal AS (
                 SELECT a.id, ST_CollectionExtract(
                     CASE WHEN e.geom IS NULL THEN a.geom
                     ELSE ST_Difference(a.geom, e.geom) END, 3) AS geom
-                FROM areas a JOIN allowed p ON p.id=a.id CROSS JOIN excluded e
+                FROM areas a JOIN allowed p ON p.id=a.id
+                -- Only excluded polygons intersecting this area can affect its difference.
+                CROSS JOIN LATERAL (
+                    SELECT ST_UnaryUnion(ST_Collect(z.geom)) AS geom
+                    FROM areas z JOIN excluded x ON x.id=z.id
+                    WHERE z.floor=a.floor AND z.geom && a.geom AND ST_Intersects(z.geom,a.geom)
+                ) e
                 WHERE a.floor = ?
             )
             SELECT 'area' AS kind, (ST_AsGeoJSON(ST_Transform(geom, 4326), 9)::jsonb

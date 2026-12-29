@@ -178,6 +178,70 @@ class MultiFloorConnectorTest extends TestCase
         $this->assertFalse(collect($response['doors'])->contains(fn ($d) => $d['offline']));
     }
 
+    public function test_walkable_snapshot_subtracts_only_intersecting_excluded_areas(): void
+    {
+        $other = DB::scalar('INSERT INTO areas(geom,area_type,floor) SELECT geom,area_type,floor FROM areas WHERE id=? RETURNING id', [$this->areas[0]]);
+        $access = DB::table('door_access_points')->where('id', $this->accessPoints[0]);
+        $doorId = (int) $access->value('door_id');
+        DB::table('doors')->where('id', $doorId)->update(['to_area' => $other, 'bidirectional' => false, 'is_open' => true]);
+        $access->update(['to_area' => $other]);
+        // Two overlapping private polygons, one disjoint polygon on this floor,
+        // and a private polygon covering the access point on a different floor.
+        foreach ([
+            [0, 'POLYGON((500010 4000010,500016 4000010,500016 4000016,500010 4000016,500010 4000010))'],
+            [0, 'POLYGON((500013 4000013,500019 4000013,500019 4000019,500013 4000019,500013 4000013))'],
+            [0, 'POLYGON((500030 4000030,500040 4000030,500040 4000040,500030 4000040,500030 4000030))'],
+            [1, 'POLYGON((500000 4000000,500020 4000000,500020 4000020,500000 4000020,500000 4000000))'],
+        ] as [$floor, $wkt]) {
+            DB::insert("INSERT INTO areas(geom,area_type,floor,attrs)
+                VALUES (ST_Multi(ST_GeomFromText(?,32640)), 'courtyard', ?, ?::jsonb)",
+                [$wkt, $floor, json_encode(['access_policy' => ['public_access' => false]])]);
+        }
+        DB::statement('REFRESH MATERIALIZED VIEW mv_area_door_stats');
+
+        config(['walking_access.offline_seconds' => 10800, 'walking_access.live_only_doors' => []]);
+        $url = '/api/v1/routing/walkable-areas?floor=0&gender=both&mode=walk&snapshot=test&protocol=walk-v1';
+        $first = $this->getJson($url)->assertOk()->assertJsonCount(1, 'doors')
+            ->assertJsonPath('doors.0.accessId', $this->accessPoints[0])
+            ->assertJsonPath('doors.0.floor', 0)
+            ->assertJsonPath('doors.0.fromAreaId', $this->areas[0])
+            ->assertJsonPath('doors.0.toAreaId', $other)
+            ->assertJsonPath('doors.0.bidirectional', false)
+            ->assertJsonPath('doors.0.offline', true)->json();
+        $layout = json_decode($first['layout'], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertEqualsCanonicalizing([$this->areas[0], $other], array_column($layout['areas'], 'areaId'));
+        $this->assertSame(hash('sha256', $first['layout']), $first['layoutVersion']);
+
+        // The hole is the union of the two overlapping private polygons, not
+        // their independently subtracted areas. Compare exact API geometries.
+        $expected = 'POLYGON((500000 4000000,500020 4000000,500020 4000020,500000 4000020,500000 4000000),'
+            .'(500010 4000010,500016 4000010,500016 4000013,500019 4000013,500019 4000019,500013 4000019,500013 4000016,500010 4000016,500010 4000010))';
+        foreach ($layout['areas'] as $area) {
+            unset($area['areaId']);
+            $same = DB::scalar('SELECT ST_Equals(ST_GeomFromGeoJSON(?),
+                ST_GeomFromGeoJSON(ST_AsGeoJSON(ST_Transform(ST_GeomFromText(?,32640),4326),9)))',
+                [json_encode($area), $expected]);
+            $this->assertTrue($same);
+        }
+        $conditional = $url.'&layoutVersion='.$first['layoutVersion'].'&accessVersion='.$first['accessVersion'];
+        for ($i = 0; $i < 2; $i++) {
+            $this->getJson($conditional)->assertOk()->assertJsonPath('layout', null)
+                ->assertJsonPath('layoutVersion', $first['layoutVersion'])
+                ->assertJsonPath('accessVersion', $first['accessVersion'])
+                ->assertJsonPath('doors', null);
+        }
+
+        // A scheduled policy change affects the grant without changing layout.
+        $restriction = DB::scalar("INSERT INTO access_time_restrictions(entity_table,entity_id,all_hours,specific_date)
+            VALUES ('doors',?,true,current_date+7) RETURNING id", [$doorId]);
+        $changed = $this->getJson($conditional)->assertOk()->assertJsonPath('layout', null)
+            ->assertJsonPath('doors.0.accessId', $this->accessPoints[0])->assertJsonPath('doors.0.offline', false)->json();
+        $this->assertNotSame($first['accessVersion'], $changed['accessVersion']);
+        $this->assertSame($first['layoutVersion'], $changed['layoutVersion']);
+        DB::table('access_time_restrictions')->where('id', $restriction)->delete();
+        $this->getJson($conditional)->assertOk()->assertJsonPath('layout', null)->assertJsonPath('doors', null);
+    }
+
     public function test_walk_shortens_only_the_visible_part_of_a_shared_access_detour(): void
     {
         $fixture = json_decode(file_get_contents(__DIR__.'/../Fixtures/dar-walk.json'), true);
