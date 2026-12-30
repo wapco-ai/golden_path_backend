@@ -37,6 +37,7 @@ class WalkableAreasController extends Controller
                 UNION SELECT target_table::text, target_id FROM admin_restrictions
                     WHERE is_active AND (ends_at IS NULL OR ends_at >= now())
                       AND starts_at <= now() + interval '3 hours'
+                      AND (modes IS NULL OR 'walk'=ANY(modes))
             ), blocks AS MATERIALIZED (
                 SELECT floor, geom FROM temp_block_areas_live
                 WHERE is_active AND (valid_to IS NULL OR valid_to >= now())
@@ -45,19 +46,26 @@ class WalkableAreasController extends Controller
                 SELECT floor, geom FROM admin_restrictions
                 WHERE is_active AND geom IS NOT NULL AND (ends_at IS NULL OR ends_at >= now())
                   AND starts_at <= now() + interval '3 hours'
+                  AND (modes IS NULL OR 'walk'=ANY(modes))
             ), allowed AS MATERIALIZED (
                 SELECT a.id FROM fn_allowed_areas(now(), CAST(? AS gender_enum), ?, CAST(? AS smallint)) a
                 WHERE a.is_allowed
                   AND a.attrs #>> '{access_policy,public_access}' IS DISTINCT FROM 'false'
             ), excluded AS MATERIALIZED (
-                SELECT ST_UnaryUnion(ST_Collect(z.geom)) AS geom
+                SELECT z.id
                 FROM areas z WHERE z.floor = ?
                   AND NOT EXISTS (SELECT 1 FROM allowed a WHERE a.id=z.id)
             ), legal AS (
                 SELECT a.id, ST_CollectionExtract(
                     CASE WHEN e.geom IS NULL THEN a.geom
                     ELSE ST_Difference(a.geom, e.geom) END, 3) AS geom
-                FROM areas a JOIN allowed p ON p.id=a.id CROSS JOIN excluded e
+                FROM areas a JOIN allowed p ON p.id=a.id
+                -- Only excluded polygons intersecting this area can affect its difference.
+                CROSS JOIN LATERAL (
+                    SELECT ST_UnaryUnion(ST_Collect(z.geom)) AS geom
+                    FROM areas z JOIN excluded x ON x.id=z.id
+                    WHERE z.floor=a.floor AND z.geom && a.geom AND ST_Intersects(z.geom,a.geom)
+                ) e
                 WHERE a.floor = ?
             )
             SELECT 'area' AS kind, (ST_AsGeoJSON(ST_Transform(geom, 4326), 9)::jsonb
@@ -70,7 +78,11 @@ class WalkableAreasController extends Controller
                 'bidirectional', d.bidirectional,
                 'offline', (
                     door.is_open
-                    AND COALESCE(door.attrs #>> '{operational,place_function}', 'door') = 'door'
+                    -- A horizontal connection is a normal passage, not a vertical connector stop.
+                    AND (COALESCE(door.attrs #>> '{operational,place_function}', 'door') = 'door'
+                        OR (door.attrs #>> '{operational,place_function}' = 'connection' AND NOT EXISTS (
+                            SELECT 1 FROM routing_connector_stops s WHERE s.door_id=d.id
+                        )))
                     AND COALESCE(door.attrs #>> '{access_policy,public_access}', 'true') = 'true'
                     AND COALESCE(door.attrs #>> '{access_policy,offline_access}', 'true') = 'true'
                     AND COALESCE(door.attrs #>> '{access_policy,sensitive}', 'false') = 'false'
