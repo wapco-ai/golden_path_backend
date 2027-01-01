@@ -30,6 +30,12 @@ return [
     */
 
     'connections' => [
+        'diagnostics' => [
+            'driver' => 'sqlite',
+            'database' => env('DIAGNOSTICS_DB', storage_path('app/private/trips.sqlite')),
+            'busy_timeout' => 250,
+            'transaction_mode' => 'IMMEDIATE',
+        ],
 
         'sqlite' => [
             'driver' => 'sqlite',
