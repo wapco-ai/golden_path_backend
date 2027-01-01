@@ -106,6 +106,9 @@ jobs:
       - name: Navigation settings authorization, validation and persistence
         run: vendor/bin/phpunit tests/Feature/NavigationSettingsTest.php
 
+      - name: Check internal diagnostic access and paged trip evidence
+        run: vendor/bin/phpunit tests/Feature/TripDiagnosticsTest.php
+
   multifloor-integration:
     name: multifloor-integration
     runs-on: ubuntu-24.04

@@ -155,7 +155,13 @@ final class TripDiagnosticsController
         $version = $request->json('version');
         $status = $request->json('status');
         $listing = $request->json('list') === true;
+        $page = $request->json('page');
+        $from = $request->json('from');
+        $until = $request->json('until');
         if ($listing) {
+            abort_unless($page === null || (is_int($page) && $page >= 0 && $page < 1000), 422);
+            abort_unless(($from === null && $until === null) || ($at === null && is_int($from) && is_int($until)
+                && $from > 0 && $until < 10000000000000 && $until > $from && $until - $from <= 15 * 86400000), 422);
             abort_unless(($version === null || (is_string($version) && preg_match('/^(?:[a-f0-9]{7,40}|unknown)$/D', $version)))
                 && in_array($status, [null, 'incident', 'arrived', 'ended', 'open'], true), 422);
             abort_unless(($tester === null || Str::isUuid($tester, 4)) && ($trip === null || Str::isUuid($trip, 4))
@@ -164,7 +170,7 @@ final class TripDiagnosticsController
             abort_unless(Str::isUuid($trip, 4) || ($trip === null && Str::isUuid($tester, 4) && is_int($at)), 422);
         }
 
-        return $this->run(function ($db) use ($trip, $tester, $at, $after, $operator, $allowed, $listing, $version, $status) {
+        return $this->run(function ($db) use ($trip, $tester, $at, $after, $operator, $allowed, $listing, $version, $status, $page, $from, $until) {
             $audit = function ($result) use ($db, $operator, $trip, $tester) {
                 $db->table('audit')->insert(['operator' => $operator, 'reference' => $trip ?? $tester ?? (string) Str::uuid(),
                     'action' => $trip ? 'replay' : 'lookup', 'result' => $result, 'at' => now()->getTimestampMs()]);
@@ -186,12 +192,17 @@ final class TripDiagnosticsController
                 }
                 $result = $query->selectRaw("tester, trip, frontend, capture_backend,
                     min(at) as first_ms, max(at) as last_ms, count(*) as samples,
+                    substr(max(case when json_extract(payload, '$.kind') in ('error','reroute.failed','door.rejected','dr.departureBlocked','dr.gate')
+                        then printf('%020d',seq) || coalesce(json_extract(payload, '$.reason'),json_extract(payload, '$.kind')) end),21) as last_reason,
                     sum(case when json_extract(payload, '$.kind') in ('error','reroute.failed','door.rejected','dr.departureBlocked','dr.gate') then 1 else 0 end) as incidents,
                     max(case when json_extract(payload, '$.kind') = 'arrival.confirmed' then 1 else 0 end) as arrived,
                     max(case when json_extract(payload, '$.kind') = 'end' then 1 else 0 end) as ended")
                     ->groupBy('tester', 'trip', 'frontend', 'capture_backend');
                 if ($at) {
                     $result->havingRaw('min(at) <= ? and max(at) >= ?', [$at + 1800000, $at - 1800000]);
+                }
+                if ($from !== null) {
+                    $result->havingRaw('min(at) < ? and max(at) >= ?', [$until, $from]);
                 }
                 if ($status) {
                     $result->havingRaw(match ($status) {
@@ -201,7 +212,10 @@ final class TripDiagnosticsController
                         'open' => 'ended = 0 and arrived = 0',
                     });
                 }
-                $rows = $result->orderByDesc('last_ms')->limit(100)->get();
+                // Keep legacy clients on their original 100-row contract. One extra row signals another page.
+                $rows = $result->orderByDesc('last_ms')->orderBy('trip')->orderBy('tester')
+                    ->orderBy('frontend')->orderBy('capture_backend')->offset(($page ?? 0) * 25)
+                    ->limit($page === null ? 100 : 26)->get();
                 $audit($rows->isEmpty() ? 'empty' : 'found');
 
                 return $rows;
