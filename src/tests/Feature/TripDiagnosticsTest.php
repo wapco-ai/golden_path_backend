@@ -24,7 +24,7 @@ class TripDiagnosticsTest extends TestCase
         $this->ids = [1 => (string) Str::uuid(), 2 => (string) Str::uuid()];
         config([
             'app.jwt_secret' => Str::random(48), 'app.key' => Str::random(32),
-            'diagnostics.enabled' => true, 'diagnostics.testers' => $this->ids, 'diagnostics.operators' => ['4'],
+            'diagnostics.batches_per_second' => 100, 'diagnostics.enabled' => true, 'diagnostics.testers' => $this->ids, 'diagnostics.operators' => ['4'],
             'database.connections.diagnostics.database' => ':memory:',
         ]);
         DB::statement('CREATE TABLE admin_roles (id INTEGER PRIMARY KEY, title TEXT)');
@@ -106,6 +106,23 @@ class TripDiagnosticsTest extends TestCase
         $this->artisan('diagnostics:prune')->expectsOutput('3')->assertSuccessful();
     }
 
+    public function test_global_window_rejects_without_writing_and_reopens_for_idempotent_retry(): void
+    {
+        $this->freezeTime();
+        config(['diagnostics.batches_per_second' => 1]);
+        $this->enroll(1);
+        $this->enroll(2);
+        $this->send(1, 'batch', $this->sample(1))->assertOk();
+        $body = $this->sample(2);
+        $this->send(2, 'batch', $body)->assertStatus(429)->assertHeader('Retry-After', '5');
+        $this->assertSame(0, DB::connection('diagnostics')->table('evidence')->where('tester', $this->ids[2])->count());
+        $this->send(1, 'withdraw', ['tester' => $this->ids[1]])->assertOk();
+        $this->travel(5)->seconds();
+        $this->send(2, 'batch', $body)->assertOk()->assertJsonPath('inserted', count($body['events']));
+        $this->travel(5)->seconds();
+        $this->send(2, 'batch', $body)->assertOk()->assertJsonPath('inserted', 0);
+    }
+
     public function test_shared_network_does_not_share_batch_quota_or_prevent_withdrawal(): void
     {
         $body = $this->sample(1);
@@ -114,7 +131,7 @@ class TripDiagnosticsTest extends TestCase
         for ($i = 0; $i < 12; $i++) {
             $this->send(1, 'batch', $body)->assertOk();
         }
-        $this->send(1, 'batch', $body)->assertStatus(429);
+        $this->send(1, 'batch', $body)->assertStatus(429)->assertHeader('Retry-After');
         $this->send(2, 'batch', $this->sample(2))->assertOk();
         $this->send(1, 'withdraw', ['tester' => $body['tester']])->assertOk();
     }

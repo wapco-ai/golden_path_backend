@@ -21,8 +21,32 @@ final class TripDiagnosticsController
         abort_unless($action === 'withdraw' || config('diagnostics.enabled'), 404);
         $key = 'trip-'.$action.'-'.$request->user()->getKey();
         $limiter = new RateLimiter(Cache::store(app()->environment('testing') ? 'array' : 'file'));
-        abort_if($limiter->tooManyAttempts($key, $max), 429);
+        abort_if($limiter->tooManyAttempts($key, $max), 429, '', [
+            'Retry-After' => (string) max(1, $limiter->availableIn($key)),
+        ]);
         $limiter->hit($key, 60);
+    }
+
+    // One SQLite ingestion host. All its workers must share this file cache.
+    // No waiting for a slot, no per-client identifiers in the global window.
+    private function admitBatch(): bool
+    {
+        try {
+            $cache = Cache::store(app()->environment('testing') ? 'array' : 'file');
+
+            return $cache->lock('trip-ingest-lock', 5)->get(function () use ($cache) {
+                $now = now()->getTimestampMs();
+                $recent = array_filter($cache->get('trip-ingest-times', []), fn ($at) => $at > $now - 1000);
+                if (count($recent) >= config('diagnostics.batches_per_second')) {
+                    return false;
+                }
+                $recent[] = $now;
+
+                return $cache->put('trip-ingest-times', array_values($recent), 3);
+            });
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     private function tester(Request $request): string
@@ -72,6 +96,9 @@ final class TripDiagnosticsController
         $tester = $this->tester($request);
         $data = $request->json()->all();
         abort_unless(($data['tester'] ?? null) === $tester, 403);
+        if (!$this->admitBatch()) {
+            return response()->json(['error' => 'busy'], 429, ['Retry-After' => '5', 'Cache-Control' => 'no-store']);
+        }
         $now = now()->getTimestampMs();
         TripEvidence::validate($data, $now);
 
@@ -83,7 +110,7 @@ final class TripDiagnosticsController
             }
             $bytes = strlen($request->getContent());
             $used = $db->table('evidence')->where('tester', $tester)->where('received', '>', $now - 86400000)->sum('bytes');
-            abort_if($used + $bytes > 8388608, 429);
+            abort_if($used + $bytes > 8388608, 429, '', ['Retry-After' => '300']);
             $perEvent = (int) ceil($bytes / count($data['events']));
             $rows = [];
             foreach ($data['events'] as $event) {
