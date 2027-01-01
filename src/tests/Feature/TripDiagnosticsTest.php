@@ -186,4 +186,25 @@ class TripDiagnosticsTest extends TestCase
         $this->send(1, 'withdraw')->assertOk();
         $this->assertSame(0, DB::connection('diagnostics')->table('evidence')->count());
     }
+
+    public function test_operator_trip_index_and_precise_departure_replay(): void
+    {
+        $this->enroll(1);
+        $body = $this->sample(1);
+        foreach (['competing-route-legs', 'awaiting-outward-motion'] as $i => $reason) {
+            $body['events'][] = ['seq' => 4 + $i, 'kind' => 'dr.departureBlocked', 'reason' => $reason,
+                'mono' => 3000 + $i, 'at' => now()->getTimestampMs(), 'revision' => 1];
+        }
+        $this->send(1, 'batch', $body)->assertOk();
+        $filters = ['list' => true, 'version' => '93b2ad9', 'status' => 'incident', 'tester' => $body['tester'], 'at' => now()->getTimestampMs()];
+        $this->send(1, 'lookup', $filters)->assertUnauthorized();
+        $this->send(5, 'lookup', $filters)->assertForbidden();
+        $this->send(4, 'lookup', $filters)->assertOk()->assertJsonPath('0.incidents', 3)
+            ->assertJsonPath('0.trip', $body['trip'])->assertJsonMissingPath('0.payload');
+        $this->send(4, 'lookup', ['list' => true, 'tester' => $this->ids[2]])->assertExactJson([]);
+        $this->send(4, 'lookup', ['list' => true, 'at' => 1])->assertExactJson([]);
+        $this->send(4, 'lookup', ['trip' => $body['trip']])->assertOk()
+            ->assertJsonPath('3.payload.reason', 'competing-route-legs')
+            ->assertJsonPath('4.payload.reason', 'awaiting-outward-motion');
+    }
 }

@@ -96,7 +96,7 @@ final class TripDiagnosticsController
         $tester = $this->tester($request);
         $data = $request->json()->all();
         abort_unless(($data['tester'] ?? null) === $tester, 403);
-        if (!$this->admitBatch()) {
+        if (! $this->admitBatch()) {
             return response()->json(['error' => 'busy'], 429, ['Retry-After' => '5', 'Cache-Control' => 'no-store']);
         }
         $now = now()->getTimestampMs();
@@ -152,11 +152,21 @@ final class TripDiagnosticsController
         $after = $request->json('after', 0);
         $at = $request->json('at');
         abort_unless(is_int($after) && $after >= 0, 422);
-        abort_unless(Str::isUuid($trip, 4) || ($trip === null && Str::isUuid($tester, 4) && is_int($at)), 422);
+        $version = $request->json('version');
+        $status = $request->json('status');
+        $listing = $request->json('list') === true;
+        if ($listing) {
+            abort_unless(($version === null || (is_string($version) && preg_match('/^(?:[a-f0-9]{7,40}|unknown)$/D', $version)))
+                && in_array($status, [null, 'incident', 'arrived', 'ended', 'open'], true), 422);
+            abort_unless(($tester === null || Str::isUuid($tester, 4)) && ($trip === null || Str::isUuid($trip, 4))
+                && ($at === null || (is_int($at) && $at > 0 && $at < 10000000000000)), 422);
+        } else {
+            abort_unless(Str::isUuid($trip, 4) || ($trip === null && Str::isUuid($tester, 4) && is_int($at)), 422);
+        }
 
-        return $this->run(function ($db) use ($trip, $tester, $at, $after, $operator, $allowed) {
+        return $this->run(function ($db) use ($trip, $tester, $at, $after, $operator, $allowed, $listing, $version, $status) {
             $audit = function ($result) use ($db, $operator, $trip, $tester) {
-                $db->table('audit')->insert(['operator' => $operator, 'reference' => $trip ?? $tester,
+                $db->table('audit')->insert(['operator' => $operator, 'reference' => $trip ?? $tester ?? (string) Str::uuid(),
                     'action' => $trip ? 'replay' : 'lookup', 'result' => $result, 'at' => now()->getTimestampMs()]);
             };
             if (! $allowed) {
@@ -164,6 +174,38 @@ final class TripDiagnosticsController
                 abort(403);
             }
             $query = $db->table('evidence')->where('received', '>=', now()->subDays(config('diagnostics.days'))->getTimestampMs());
+            if ($listing) {
+                if ($tester) {
+                    $query->where('tester', $tester);
+                }
+                if ($trip) {
+                    $query->where('trip', $trip);
+                }
+                if ($version) {
+                    $query->where(fn ($q) => $q->where('frontend', 'like', $version.'%')->orWhere('capture_backend', 'like', $version.'%'));
+                }
+                $result = $query->selectRaw("tester, trip, frontend, capture_backend,
+                    min(at) as first_ms, max(at) as last_ms, count(*) as samples,
+                    sum(case when json_extract(payload, '$.kind') in ('error','reroute.failed','door.rejected','dr.departureBlocked','dr.gate') then 1 else 0 end) as incidents,
+                    max(case when json_extract(payload, '$.kind') = 'arrival.confirmed' then 1 else 0 end) as arrived,
+                    max(case when json_extract(payload, '$.kind') = 'end' then 1 else 0 end) as ended")
+                    ->groupBy('tester', 'trip', 'frontend', 'capture_backend');
+                if ($at) {
+                    $result->havingRaw('min(at) <= ? and max(at) >= ?', [$at + 1800000, $at - 1800000]);
+                }
+                if ($status) {
+                    $result->havingRaw(match ($status) {
+                        'incident' => 'incidents > 0',
+                        'arrived' => 'arrived = 1',
+                        'ended' => 'ended = 1 and arrived = 0',
+                        'open' => 'ended = 0 and arrived = 0',
+                    });
+                }
+                $rows = $result->orderByDesc('last_ms')->limit(100)->get();
+                $audit($rows->isEmpty() ? 'empty' : 'found');
+
+                return $rows;
+            }
             if (! $trip) {
                 $result = $query->where('tester', $tester)->whereBetween('at', [$at - 1800000, $at + 1800000])
                     ->selectRaw('trip, min(at) as first_ms, max(at) as last_ms')->groupBy('trip')->limit(100)->get();
