@@ -23,6 +23,10 @@ class TripDiagnosticsTest extends TestCase
             'diagnostics.enabled' => true, 'diagnostics.testers' => $this->ids, 'diagnostics.operators' => ['4'],
             'database.connections.diagnostics.database' => ':memory:',
         ]);
+        DB::statement('CREATE TABLE admin_roles (id INTEGER PRIMARY KEY, title TEXT)');
+        DB::statement('CREATE TABLE admin_user_roles (role_id INTEGER, user_id INTEGER)');
+        DB::table('admin_roles')->insert(['id' => 1, 'title' => 'مدیریت لاگ های مسیریابی']);
+        DB::table('admin_user_roles')->insert(['role_id' => 1, 'user_id' => 4]);
         DB::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, is_admin BOOLEAN, is_active BOOLEAN, status TEXT, locked_until TEXT)');
         foreach (range(1, 5) as $id) {
             DB::table('users')->insert(['id' => $id, 'is_admin' => $id >= 4, 'is_active' => true, 'status' => 'active']);
@@ -66,6 +70,8 @@ class TripDiagnosticsTest extends TestCase
         $lookup = ['trip' => $one['trip']];
         $this->send(2, 'lookup', $lookup)->assertUnauthorized();
         $this->send(5, 'lookup', $lookup)->assertForbidden();
+        DB::table('admin_user_roles')->insert(['role_id' => 1, 'user_id' => 5]);
+        $this->send(5, 'lookup', $lookup)->assertForbidden();
         $at = $one['events'][2]['at'];
         $this->send(4, 'lookup', ['tester' => $one['tester'], 'at' => $at + 10000])->assertJsonCount(1)->assertJsonPath('0.trip', $one['trip']);
         $this->send(4, 'lookup', $lookup)->assertJsonCount(3)->assertJsonPath('0.payload.segments.0.floor', -1)
@@ -77,6 +83,24 @@ class TripDiagnosticsTest extends TestCase
         DB::connection('diagnostics')->table('evidence')->update(['received' => now()->subDays(15)->getTimestampMs()]);
         $this->send(4, 'lookup', ['trip' => $two['trip']])->assertJsonCount(0);
         $this->artisan('diagnostics:prune')->expectsOutput('3')->assertSuccessful();
+    }
+
+    public function test_shared_network_does_not_share_batch_quota_or_prevent_withdrawal(): void
+    {
+        $body = $this->sample(1);
+        for ($i = 0; $i < 12; $i++) {
+            $this->send(1, 'batch', $body)->assertOk();
+        }
+        $this->send(1, 'batch', $body)->assertStatus(429);
+        $this->send(2, 'batch', $this->sample(2))->assertOk();
+        $this->send(1, 'withdraw', ['tester' => $body['tester']])->assertOk();
+    }
+
+    public function test_disposable_migration_rollback_and_unavailable_store(): void
+    {
+        (require database_path('diagnostics/2027_01_01_000000_create_trip_evidence.php'))->down();
+        $this->send(1, 'batch', $this->sample(1))->assertStatus(503)->assertExactJson(['error' => 'unavailable']);
+        $this->assertSame(5, DB::table('users')->count());
     }
 
     public function test_fails_closed(): void
@@ -92,7 +116,8 @@ class TripDiagnosticsTest extends TestCase
         }
         $this->send(1, 'batch', ['junk' => str_repeat('x', 65536)])->assertStatus(413);
         config(['diagnostics.enabled' => false]);
-        $this->send(1,'batch',$body)->assertNotFound();
+        $this->send(1, 'batch', $body)->assertNotFound();
+        $this->send(1, 'withdraw')->assertOk();
         $this->assertSame(0, DB::connection('diagnostics')->table('evidence')->count());
     }
 }

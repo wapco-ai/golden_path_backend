@@ -349,10 +349,10 @@ Route::middleware([AdminAuth::class, AdminSectionAccess::class])->prefix('/v1/ad
 Route::prefix('v1/diagnostics')->controller(\App\Http\Controllers\Api\TripDiagnosticsController::class)
     ->withoutMiddleware(\App\Http\Middleware\CaptureRouteHistory::class)
     ->group(function () {
-        Route::middleware([UserAuth::class, 'throttle:12,1'])->group(function () {
+        Route::middleware(UserAuth::class)->group(function () {
             Route::post('enroll', 'enroll');
             Route::post('batch', 'batch');
             Route::post('withdraw', 'withdraw');
         });
-        Route::post('lookup', 'lookup')->middleware([\App\Http\Middleware\AdminAuth::class, 'throttle:30,1']);
+        Route::post('lookup', 'lookup')->middleware([\App\Http\Middleware\AdminAuth::class, \App\Http\Middleware\AdminSectionAccess::class]);
     });
