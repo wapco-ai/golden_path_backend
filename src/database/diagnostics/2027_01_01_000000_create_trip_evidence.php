@@ -11,6 +11,20 @@ return new class extends Migration
     public function up(): void
     {
         $schema = Schema::connection($this->connection);
+        $schema->create('consents', function (Blueprint $t) {
+            $t->uuid('tester');
+            $t->string('binding');
+            $t->string('digest');
+            $t->bigInteger('expires')->index();
+            $t->primary(['tester', 'binding']);
+        });
+        $schema->create('audit', function (Blueprint $t) {
+            $t->bigInteger('operator')->nullable();
+            $t->uuid('reference');
+            $t->string('action');
+            $t->string('result');
+            $t->bigInteger('at')->index();
+        });
         $schema->create('withdrawals', function (Blueprint $t) {
             $t->uuid('tester')->primary();
         });
@@ -23,9 +37,12 @@ return new class extends Migration
             $t->bigInteger('received')->index();
             $t->string('frontend');
             $t->string('backend');
+            $t->string('capture_backend');
+            $t->integer('bytes');
             $t->integer('dropped');
             $t->text('payload');
             $t->primary(['tester', 'trip', 'seq']);
+            $t->index(['tester', 'received']);
             $t->index(['tester', 'at']);
             $t->index(['tester', 'batch']);
             $t->index(['trip', 'seq']);
@@ -34,6 +51,8 @@ return new class extends Migration
 
     public function down(): void
     {
+        Schema::connection($this->connection)->dropIfExists('consents');
+        Schema::connection($this->connection)->dropIfExists('audit');
         Schema::connection($this->connection)->dropIfExists('evidence');
         Schema::connection($this->connection)->dropIfExists('withdrawals');
     }

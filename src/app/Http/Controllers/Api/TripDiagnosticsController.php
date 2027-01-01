@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Services\TripConsent;
 use App\Services\TripEvidence;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Http\Request;
@@ -56,12 +57,12 @@ final class TripDiagnosticsController
     {
         $this->limit($request, 'enroll', 6);
 
-        return $this->run(function ($db) use ($request) {
+        return $this->run(fn ($db) => $db->transaction(function () use ($db, $request) {
             $tester = $this->tester($request);
             $this->active($db, $tester);
 
-            return ['tester' => $tester];
-        });
+            return TripConsent::issue($db, $request, $tester);
+        }));
     }
 
     public function batch(Request $request)
@@ -74,17 +75,23 @@ final class TripDiagnosticsController
         $now = now()->getTimestampMs();
         TripEvidence::validate($data, $now);
 
-        return $this->run(fn ($db) => $db->transaction(function () use ($db, $tester, $data, $now) {
+        return $this->run(fn ($db) => $db->transaction(function () use ($db, $tester, $data, $now, $request) {
             $this->active($db, $tester);
+            TripConsent::requireActive($db, $request, $tester);
             if ($db->table('evidence')->where(['tester' => $tester, 'batch' => $data['batch']])->exists()) {
                 return ['inserted' => 0];
             }
+            $bytes = strlen($request->getContent());
+            $used = $db->table('evidence')->where('tester', $tester)->where('received', '>', $now - 86400000)->sum('bytes');
+            abort_if($used + $bytes > 8388608, 429);
+            $perEvent = (int) ceil($bytes / count($data['events']));
             $rows = [];
             foreach ($data['events'] as $event) {
                 $rows[] = [
                     'tester' => $tester, 'trip' => $data['trip'], 'batch' => $data['batch'],
                     'seq' => $event['seq'], 'at' => $event['at'], 'received' => $now,
                     'frontend' => $data['frontend'], 'backend' => config('diagnostics.revision'),
+                    'capture_backend' => $data['captureBackend'], 'bytes' => $perEvent,
                     'dropped' => $data['dropped'], 'payload' => json_encode($event, JSON_THROW_ON_ERROR),
                 ];
             }
@@ -100,6 +107,8 @@ final class TripDiagnosticsController
         abort_unless($request->json('tester', $tester) === $tester, 403);
 
         return $this->run(fn ($db) => $db->transaction(function () use ($db, $tester) {
+            $db->table('consents')->where('tester', $tester)->delete();
+            $db->table('audit')->insert(['operator' => null, 'reference' => $tester, 'action' => 'withdraw', 'result' => 'revoked', 'at' => now()->getTimestampMs()]);
             $db->table('withdrawals')->insertOrIgnore(['tester' => $tester]);
 
             return ['deleted' => $db->table('evidence')->where('tester', $tester)->delete()];
@@ -109,7 +118,8 @@ final class TripDiagnosticsController
     public function lookup(Request $request)
     {
         $this->limit($request, 'lookup', 30);
-        abort_unless(in_array((string) $request->user()->getKey(), config('diagnostics.operators'), true), 403);
+        $operator = $request->user()->getKey();
+        $allowed = in_array((string) $operator, config('diagnostics.operators'), true);
         $trip = $request->json('trip');
         $tester = $request->json('tester');
         $after = $request->json('after', 0);
@@ -117,11 +127,22 @@ final class TripDiagnosticsController
         abort_unless(is_int($after) && $after >= 0, 422);
         abort_unless(Str::isUuid($trip, 4) || ($trip === null && Str::isUuid($tester, 4) && is_int($at)), 422);
 
-        return $this->run(function ($db) use ($trip, $tester, $at, $after) {
+        return $this->run(function ($db) use ($trip, $tester, $at, $after, $operator, $allowed) {
+            $audit = function ($result) use ($db, $operator, $trip, $tester) {
+                $db->table('audit')->insert(['operator' => $operator, 'reference' => $trip ?? $tester,
+                    'action' => $trip ? 'replay' : 'lookup', 'result' => $result, 'at' => now()->getTimestampMs()]);
+            };
+            if (! $allowed) {
+                $audit('denied');
+                abort(403);
+            }
             $query = $db->table('evidence')->where('received', '>=', now()->subDays(config('diagnostics.days'))->getTimestampMs());
             if (! $trip) {
-                return $query->where('tester', $tester)->whereBetween('at', [$at - 1800000, $at + 1800000])
+                $result = $query->where('tester', $tester)->whereBetween('at', [$at - 1800000, $at + 1800000])
                     ->selectRaw('trip, min(at) as first_ms, max(at) as last_ms')->groupBy('trip')->limit(100)->get();
+                $audit($result->isEmpty() ? 'empty' : 'found');
+
+                return $result;
             }
             if ($tester !== null) {
                 abort_unless(Str::isUuid($tester, 4), 422);
@@ -130,12 +151,17 @@ final class TripDiagnosticsController
                 abort_if((clone $query)->where('trip', $trip)->distinct()->count('tester') > 1, 409);
             }
 
-            return $query->where('trip', $trip)->where('seq', '>', $after)->orderBy('seq')->limit(100)
+            $result = $query->where('trip', $trip)->where('seq', '>', $after)->orderBy('seq')->limit(100)
                 ->get()->map(function ($row) {
                     $row->payload = json_decode($row->payload);
 
+                    unset($row->bytes);
+
                     return $row;
                 });
+            $audit($result->isEmpty() ? 'empty' : 'found');
+
+            return $result;
         });
     }
 }

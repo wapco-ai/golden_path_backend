@@ -8,7 +8,10 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Artisan::command('diagnostics:prune', function () {
-    $this->info((string) DB::connection('diagnostics')->table('evidence')
+    $db = DB::connection('diagnostics');
+    $db->table('consents')->where('expires','<=',now()->getTimestampMs())->delete();
+    $db->table('audit')->where('at','<',now()->subDays(config('diagnostics.days'))->getTimestampMs())->delete();
+    $this->info((string) $db->table('evidence')
         ->where('received', '<', now()->subDays(config('diagnostics.days'))->getTimestampMs())->delete());
 });
 \Illuminate\Support\Facades\Schedule::command('diagnostics:prune')->hourly()

@@ -261,6 +261,12 @@ class RoutingController extends Controller
 
             $this->insertRouteLogSafe($log, $t0);
 
+            // Optional build provenance only. No diagnostic I/O on the routing path.
+            if (config('diagnostics.enabled') && $request->user()
+                && isset(config('diagnostics.testers')[$request->user()->getKey()])) {
+                $result['routeBuild'] = config('diagnostics.revision');
+            }
+
             return response()->json($result);
         } catch (ValidationException $e) {
             // خطاهای validate()
