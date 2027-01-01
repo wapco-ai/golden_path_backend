@@ -200,7 +200,16 @@ class TripDiagnosticsTest extends TestCase
         $this->send(1, 'lookup', $filters)->assertUnauthorized();
         $this->send(5, 'lookup', $filters)->assertForbidden();
         $this->send(4, 'lookup', $filters)->assertOk()->assertJsonPath('0.incidents', 3)
-            ->assertJsonPath('0.trip', $body['trip'])->assertJsonMissingPath('0.payload');
+            ->assertJsonPath('0.trip', $body['trip'])->assertJsonMissingPath('0.payload')
+            ->assertJsonPath('0.last_reason', 'awaiting-outward-motion');
+        $range = ['list' => true, 'page' => 0, 'from' => now()->subDay()->getTimestampMs(), 'until' => now()->addMinute()->getTimestampMs()];
+        $this->send(1, 'lookup', $range)->assertUnauthorized();
+        $this->send(5, 'lookup', $range)->assertForbidden();
+        $this->send(4, 'lookup', $range)->assertOk()->assertJsonPath('0.trip', $body['trip']);
+        $this->send(4, 'lookup', ['page' => 1] + $range)->assertExactJson([]);
+        $this->send(4, 'lookup', ['until' => $range['from'] + 1] + $range)->assertExactJson([]);
+        $this->send(4, 'lookup', ['from' => $range['until']] + $range)->assertStatus(422);
+        $this->send(4, 'lookup', ['page' => -1] + $range)->assertStatus(422);
         $this->send(4, 'lookup', ['list' => true, 'tester' => $this->ids[2]])->assertExactJson([]);
         $this->send(4, 'lookup', ['list' => true, 'at' => 1])->assertExactJson([]);
         $this->send(4, 'lookup', ['trip' => $body['trip']])->assertOk()
