@@ -30,6 +30,14 @@ return [
     */
 
     'connections' => [
+        'diagnostics' => [
+            'driver' => 'sqlite',
+            'database' => env('DIAGNOSTICS_DB', storage_path('app/private/trips.sqlite')),
+            'busy_timeout' => 250,
+            'journal_mode' => 'WAL',
+            'pragmas' => ['secure_delete' => 'ON', 'journal_size_limit' => 4194304, 'max_page_count' => 131072],
+            'transaction_mode' => 'IMMEDIATE',
+        ],
 
         'sqlite' => [
             'driver' => 'sqlite',

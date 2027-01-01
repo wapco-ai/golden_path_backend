@@ -18,6 +18,7 @@ class AdminSectionAccess
         }
         $sections = [
             'admin/navigation-settings' => [AdminAccess::SUPER_TITLE],
+            'diagnostics/lookup' => ['مدیریت لاگ های مسیریابی'],
             'admin/admins' => ['مدیریت ادمین ها'],
             'admin/users' => ['مدیریت کاربران ثبت نام کرده', 'مدیریت کاربران'],
             'admin/user-logs' => ['مدیریت لاگ های مسیریابی'],

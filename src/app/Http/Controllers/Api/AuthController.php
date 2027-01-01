@@ -59,6 +59,7 @@ class AuthController extends Controller
     {
         $ok = $this->tokens->logoutByRefreshToken($request->validated()['refreshToken']);
         request()->attributes->set(RequestActivity::LOGOUT_TOKEN_MATCHED, $ok);
+        \App\Services\TripConsent::logout($request);
 
         // نیازمندی: 204 یا پیام موفقیت
         return response()->json(['message' => 'LOGOUT_SUCCESS', 'ok' => $ok], 204);

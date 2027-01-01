@@ -30,6 +30,7 @@ final class RecordUserActivity
 
     public function terminate(Request $request, Response $response): void
     {
+        if ($request->is("api/v1/diagnostics", "api/v1/diagnostics/*")) return;
         $route = $request->route();
         if (!$route instanceof Route || !str_starts_with($route->uri(), 'api/v1/')) {
             return;
